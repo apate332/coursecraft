@@ -7,27 +7,78 @@ from document.math_extractor import (
     extract_math_from_paragraph,
 )
 
+from document.image_extractor import (
+    paragraph_has_image,
+    extract_images_from_paragraph,
+)
 
-def extract_docx(file_path):
+
+def _paragraph_style(paragraph):
+    style_name = ""
+
+    if paragraph.style:
+        style_name = (
+            paragraph.style.name
+            or ""
+        ).strip()
+
+    lower = style_name.lower()
+
+    block_type = "paragraph"
+    level = None
+
+    if lower == "title":
+        block_type = "heading"
+        level = 1
+
+    elif lower.startswith("heading"):
+        block_type = "heading"
+
+        try:
+            level = int(
+                lower.replace(
+                    "heading",
+                    ""
+                ).strip()
+            )
+        except ValueError:
+            level = None
+
+    return {
+        "style": style_name,
+        "type": block_type,
+        "level": level,
+    }
+
+
+def _extract_document(
+    file_path,
+    include_assets=False,
+    include_blocks=False,
+):
     """
-    Extract ordered curriculum content from a DOCX.
+    Extract DOCX content while preserving text,
+    headings, equations, images, and tables.
 
-    Preserves:
-    - ordinary paragraphs
-    - Word equation objects
-    - tables
-
-    Equations are marked explicitly so the AI can
-    distinguish mathematical content from normal prose.
+    Existing callers can still receive plain text.
+    The new deterministic parser can receive ordered
+    structured blocks and binary assets.
     """
 
     document = Document(file_path)
 
     content = []
+    assets = []
+    blocks = []
+
     table_number = 0
     equation_number = 0
+    image_number = 0
 
-    for block in document.iter_inner_content():
+    for block_index, block in enumerate(
+        document.iter_inner_content(),
+        start=1,
+    ):
 
         # =================================================
         # PARAGRAPHS
@@ -36,12 +87,25 @@ def extract_docx(file_path):
         if isinstance(block, Paragraph):
 
             text = block.text.strip()
+            style = _paragraph_style(block)
 
-            # Preserve ordinary paragraph text.
             if text:
                 content.append(text)
 
-            # Preserve Word Equation Editor objects.
+                blocks.append(
+                    {
+                        "index": block_index,
+                        "type": style["type"],
+                        "text": text,
+                        "style": style["style"],
+                        "level": style["level"],
+                    }
+                )
+
+            # ---------------------------------------------
+            # WORD EQUATIONS
+            # ---------------------------------------------
+
             if contains_math(block):
 
                 equations = (
@@ -53,27 +117,137 @@ def extract_docx(file_path):
                 for equation in equations:
 
                     equation_number += 1
-
-                    content.append(
-                        f"\n[MATH {equation_number}]"
+                    math_id = (
+                        f"MATH {equation_number}"
                     )
 
-                    content.append(
-                        "[LATEX]"
-                    )
-
-                    content.append(
-                     equation.get(
+                    latex = equation.get(
                         "latex",
-                       equation["text"],
-                         )
-                    )
-                    content.append(
-                        "[/LATEX]"
+                        equation.get(
+                            "text",
+                            "",
+                        ),
                     )
 
                     content.append(
-                        f"[END MATH {equation_number}]\n"
+                        f"\n[{math_id}]"
+                    )
+                    content.append("[LATEX]")
+                    content.append(latex)
+                    content.append("[/LATEX]")
+                    content.append(
+                        f"[END {math_id}]\n"
+                    )
+
+                    blocks.append(
+                        {
+                            "index": block_index,
+                            "type": "math",
+                            "id": math_id,
+                            "latex": latex,
+                            "text": equation.get(
+                                "text",
+                                "",
+                            ),
+                        }
+                    )
+
+            # ---------------------------------------------
+            # WORD IMAGES
+            # ---------------------------------------------
+
+            if paragraph_has_image(block):
+
+                images = (
+                    extract_images_from_paragraph(
+                        block
+                    )
+                )
+
+                for image in images:
+
+                    image_number += 1
+                    image_id = (
+                        f"IMAGE {image_number}"
+                    )
+
+                    asset = {
+                        "id": image_id,
+                        "type": "image",
+                        "filename": image[
+                            "filename"
+                        ],
+                        "content_type": image[
+                            "content_type"
+                        ],
+                        "title": image[
+                            "title"
+                        ],
+                        "alt_text": image[
+                            "alt_text"
+                        ],
+                        "word_name": image[
+                            "word_name"
+                        ],
+                        "relationship_id": image[
+                            "relationship_id"
+                        ],
+                        "bytes": image[
+                            "bytes"
+                        ],
+                    }
+
+                    assets.append(asset)
+
+                    # Backward-compatible representation
+                    # for the existing AI pipeline.
+
+                    content.append(
+                        f"\n[{image_id}]"
+                    )
+
+                    if asset["title"]:
+                        content.append(
+                            "title: "
+                            + asset["title"]
+                        )
+
+                    if asset["alt_text"]:
+                        content.append(
+                            "alt_text: "
+                            + asset["alt_text"]
+                        )
+
+                    content.append(
+                        "filename: "
+                        + asset["filename"]
+                    )
+
+                    content.append(
+                        f"[END {image_id}]\n"
+                    )
+
+                    # Structured representation for the
+                    # deterministic parser.
+
+                    blocks.append(
+                        {
+                            "index": block_index,
+                            "type": "image",
+                            "id": image_id,
+                            "filename": asset[
+                                "filename"
+                            ],
+                            "content_type": asset[
+                                "content_type"
+                            ],
+                            "title": asset[
+                                "title"
+                            ],
+                            "alt_text": asset[
+                                "alt_text"
+                            ],
+                        }
                     )
 
         # =================================================
@@ -83,9 +257,14 @@ def extract_docx(file_path):
         elif isinstance(block, Table):
 
             table_number += 1
+            table_id = (
+                f"TABLE {table_number}"
+            )
+
+            rows = []
 
             content.append(
-                f"\n[TABLE {table_number}]"
+                f"\n[{table_id}]"
             )
 
             for row in block.rows:
@@ -93,21 +272,85 @@ def extract_docx(file_path):
                 cells = []
 
                 for cell in row.cells:
-
-                    text = (
+                    cells.append(
                         cell.text.strip()
                     )
 
-                    cells.append(
-                        text
-                    )
+                rows.append(cells)
 
+                # Kept only for compatibility with the
+                # current AI path.
                 content.append(
                     " | ".join(cells)
                 )
 
             content.append(
-                "[END TABLE]\n"
+                f"[END {table_id}]\n"
             )
 
-    return "\n".join(content)
+            # The new parser receives the REAL rows/cells,
+            # not the pipe-separated representation.
+            blocks.append(
+                {
+                    "index": block_index,
+                    "type": "table",
+                    "id": table_id,
+                    "rows": rows,
+                }
+            )
+
+    result = {
+        "content": "\n".join(content),
+        "assets": assets,
+        "blocks": blocks,
+    }
+
+    if include_assets or include_blocks:
+        return result
+
+    return result["content"]
+
+
+def extract_docx(file_path):
+    """
+    Backward-compatible CourseCraft API.
+
+    Returns plain text for the existing AI workflow.
+    """
+
+    return _extract_document(
+        file_path,
+        include_assets=False,
+        include_blocks=False,
+    )
+
+
+def extract_docx_with_assets(file_path):
+    """
+    Image-aware API currently used by the web app.
+    """
+
+    return _extract_document(
+        file_path,
+        include_assets=True,
+        include_blocks=True,
+    )
+
+
+def extract_docx_structured(file_path):
+    """
+    New deterministic-parser API.
+
+    Returns:
+        content
+        assets
+        blocks
+
+    No AI calls are made.
+    """
+
+    return _extract_document(
+        file_path,
+        include_assets=True,
+        include_blocks=True,
+    )

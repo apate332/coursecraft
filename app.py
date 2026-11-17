@@ -6,7 +6,12 @@ import streamlit as st
 
 from ai.client import ask_asu_ai
 from document.chunker import chunk_document
-from document.extractor import extract_docx
+from document.extractor import (
+    extract_docx_with_assets,
+    extract_docx_structured,
+)
+from quiz.parser import parse_structured_document
+from quiz.validator import validate_quiz
 from quiz.normalizer import normalize_quiz
 from qti.package import create_qti_package
 from qti.validator import validate_qti_package
@@ -258,7 +263,25 @@ def reset_quiz():
         "qti_validation_results",
         "qti_validation_warnings",
     ]:
-        st.session_state.pop(key, None)
+        st.session_state.pop(
+            "quiz_data",
+            None,
+        )
+
+        st.session_state.pop(
+            "document_assets",
+            None,
+        )
+
+        st.session_state.pop(
+            "qti_zip",
+            None,
+        )
+
+        st.session_state.pop(
+            "qti_filename",
+            None,
+        )
     st.session_state.selected_question = 0
     st.session_state.workspace = "Create"
 
@@ -394,49 +417,58 @@ if st.session_state.workspace == "Create":
             try:
                 status = st.status("Preparing your quiz", expanded=True)
                 status.write("Reading the Word document...")
-                content = extract_docx(temp_path)
-                chunks = chunk_document(content, max_chars=6000, overlap_chars=1200)
-                status.write(f"Document prepared in {len(chunks)} sections.")
+                extracted = extract_docx_structured(
+                    temp_path
+                )
 
-                with open(PROMPT_PATH, "r", encoding="utf-8") as file:
-                    instructions = file.read()
+                status.write(
+                    "Structuring questions and shared content..."
+                )
 
-                all_questions = {}
-                progress = st.progress(0, text="Starting AI analysis...")
+                parsed = parse_structured_document(
+                    extracted
+                )
 
-                for index, chunk in enumerate(chunks, start=1):
-                    progress.progress(
-                        index / len(chunks),
-                        text=f"Analyzing section {index} of {len(chunks)}",
+                validation = validate_quiz(
+                    parsed,
+                    available_assets=extracted["assets"],
+                )
+
+                if validation["errors"]:
+                    messages = "\n".join(
+                        "- " + item["message"]
+                        for item in validation["errors"]
                     )
-                    prompt = f"""
-{instructions}
 
-This is section {index} of {len(chunks)} from one larger curriculum document.
-Extract quiz questions that are sufficiently represented in this section.
-Sections overlap, so a question may also appear in another section.
-Do not invent missing information.
+                    raise ValueError(
+                        "Document needs review before it can "
+                        "be converted:\n" + messages
+                    )
 
-SOURCE CURRICULUM
-==============================
-{chunk}
-==============================
-END SOURCE CURRICULUM
-"""
-                    response = ask_asu_ai(prompt)
-                    chunk_data = json.loads(response["response"])
-                    for question in chunk_data.get("questions", []):
-                        number = question.get("number")
-                        if number is not None:
-                            all_questions[number] = question
-
-                questions = [all_questions[number] for number in sorted(all_questions)]
                 quiz_data = prepare_quiz(
                     {
-                        "title": os.path.splitext(uploaded_file.name)[0],
-                        "questions": questions,
+                        "title": (
+                            parsed.get("title")
+                            or os.path.splitext(
+                                uploaded_file.name
+                            )[0]
+                        ),
+                        "questions": parsed["questions"],
                     }
                 )
+
+                st.session_state.document_assets = (
+                    extracted["assets"]
+                )
+
+                st.session_state.document_stimuli = (
+                    parsed.get("stimuli", [])
+                )
+
+                st.session_state.fast_validation = (
+                    validation
+                )
+
                 st.session_state.quiz_data = quiz_data
                 st.session_state.selected_question = 0
                 st.session_state.pop("qti_zip", None)
@@ -455,6 +487,18 @@ END SOURCE CURRICULUM
 # Review
 # -----------------------------------------------------------------------------
 elif st.session_state.workspace == "Review":
+    quiz = st.session_state.quiz_data
+
+    document_assets = st.session_state.get(
+        "document_assets",
+        [],
+    )
+
+    document_stimuli = st.session_state.get(
+        "document_stimuli",
+        [],
+    )
+
     if "quiz_data" not in st.session_state:
         st.warning("Upload and analyze a document first.")
     else:
@@ -514,6 +558,72 @@ elif st.session_state.workspace == "Review":
             with st.container(
                 border=True
             ):
+                parent_stimulus = None
+
+                parent_id = question.get(
+                    "parent_stimulus"
+                )
+
+                if parent_id:
+                    parent_stimulus = next(
+                        (
+                            stimulus
+                            for stimulus in document_stimuli
+                            if stimulus.get("id") == parent_id
+                        ),
+                        None,
+                    )
+
+                if parent_stimulus:
+
+                    for asset_ref in parent_stimulus.get(
+                        "assets",
+                        [],
+                    ):
+                        filename = asset_ref.get(
+                            "filename"
+                        )
+
+                        asset = next(
+                            (
+                                item
+                                for item in document_assets
+                                if item.get("filename") == filename
+                            ),
+                            None,
+                        )
+
+                        if asset:
+                            st.image(
+                                asset["bytes"],
+                                caption=(
+                                    asset_ref.get("title")
+                                    or asset_ref.get("alt_text")
+                                    or filename
+                                ),
+                            )
+
+                            if asset_ref.get("alt_text"):
+                                st.caption(
+                                    "Alt text: "
+                                    + asset_ref["alt_text"]
+                                )
+
+                    for table in parent_stimulus.get(
+                        "tables",
+                        [],
+                    ):
+                        table_html = table.get(
+                            "html",
+                            "",
+                        )
+
+                        if table_html:
+                            st.markdown(
+                                table_html,
+                                unsafe_allow_html=True,
+                            )
+
                 render_question_preview(
                     question
                 )
@@ -521,7 +631,7 @@ elif st.session_state.workspace == "Review":
             st.markdown(
                 "#### Edit question"
             )
-            
+
             question["prompt"] = st.text_area(
                 "Question text",
                 value=question.get("prompt", ""),
@@ -679,7 +789,18 @@ elif st.session_state.workspace == "Export":
                 with st.spinner("Building and validating the Canvas package..."):
                     safe_title = quiz.get("title", "CourseCraft_Quiz").replace(" ", "_").replace("/", "_")
                     output_file = f"{safe_title}_QTI.zip"
-                    create_qti_package(quiz, output_file)
+                    create_qti_package(
+                        quiz,
+                        output_file,
+                        stimuli=st.session_state.get(
+                            "document_stimuli",
+                            [],
+                        ),
+                        assets=st.session_state.get(
+                            "document_assets",
+                            [],
+                        ),
+                    )
                     results, errors, warnings = validate_qti_package(
                         output_file,
                         expected_questions=len(questions),

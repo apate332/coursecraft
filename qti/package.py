@@ -8,7 +8,10 @@ from datetime import date
 
 from quiz.normalizer import normalize_quiz
 from qti.generator import generate_assessment_xml
-from qti.assessment_meta import generate_assessment_meta_xml
+from qti.assessment_meta import (
+    generate_assessment_meta_xml,
+)
+from qti.media import MediaRegistry
 
 
 # =========================================================
@@ -53,13 +56,52 @@ def generate_manifest_xml(
     quiz_ident,
     meta_ident,
     package_title,
+    media_files=None,
 ):
     """
-    Build the IMS Common Cartridge manifest used by
-    Canvas-style New Quiz QTI packages.
+    Build the IMS Common Cartridge manifest.
+
+    Supports any number of packaged media files.
     """
 
     today = date.today().isoformat()
+
+    media_files = media_files or []
+
+    media_resources = []
+
+    for media in media_files:
+
+        package_path = media.get(
+            "package_path"
+        )
+
+        if not package_path:
+            continue
+
+        resource_ident = hash_ident(
+            "media:"
+            + package_path
+        )
+
+        href = xml_escape(
+            package_path
+        )
+
+        media_resources.append(
+            f"""    <resource
+        identifier="{resource_ident}"
+        type="webcontent"
+        href="{href}">
+      <file href="{href}"/>
+    </resource>"""
+        )
+
+    media_resources_xml = (
+        "\n\n".join(
+            media_resources
+        )
+    )
 
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <manifest
@@ -138,6 +180,8 @@ def generate_manifest_xml(
 
     </resource>
 
+{media_resources_xml}
+
   </resources>
 
 </manifest>
@@ -152,11 +196,13 @@ def create_qti_package(
     quiz_data,
     output_path,
     settings=None,
+    stimuli=None,
+    assets=None,
 ):
     """
-    Build a Canvas-style QTI package for New Quizzes.
+    Build a Canvas-style QTI package.
 
-    Structure:
+    Rich package structure:
 
         imsmanifest.xml
 
@@ -164,11 +210,18 @@ def create_qti_package(
             <quiz_ident>.xml
             assessment_meta.xml
 
+        Uploaded Media/
+            image-1.png
+            image-2.jpg
+            ...
+            image-N.*
+
         non_cc_assessments/
 
-    The quiz is normalized before export so obvious
-    AI structural inconsistencies are corrected before
-    Canvas serialization.
+    MediaRegistry determines which extracted assets are
+    actually referenced by exported content.
+
+    There is no hard-coded image-count limit.
     """
 
     # -----------------------------------------------------
@@ -178,6 +231,9 @@ def create_qti_package(
     quiz_data = normalize_quiz(
         quiz_data
     )
+
+    stimuli = stimuli or []
+    assets = assets or []
 
     # -----------------------------------------------------
     # IDENTIFIERS
@@ -210,14 +266,40 @@ def create_qti_package(
         )
 
     # -----------------------------------------------------
-    # GENERATE XML
+    # MEDIA REGISTRY
     # -----------------------------------------------------
 
-    assessment_xml = generate_assessment_xml(
-        quiz_data,
-        quiz_ident=quiz_ident,
-        settings=final_settings,
+    media_registry = MediaRegistry(
+        assets
     )
+
+    # -----------------------------------------------------
+    # ASSESSMENT XML
+    # -----------------------------------------------------
+    #
+    # IMPORTANT:
+    #
+    # Generate assessment XML BEFORE the manifest.
+    #
+    # The generator registers images as it encounters
+    # stimulus/text content. After this function returns,
+    # media_registry.files() represents the media that is
+    # actually used by the exported assessment.
+    # -----------------------------------------------------
+
+    assessment_xml = (
+        generate_assessment_xml(
+            quiz_data,
+            quiz_ident=quiz_ident,
+            settings=final_settings,
+            stimuli=stimuli,
+            media_registry=media_registry,
+        )
+    )
+
+    # -----------------------------------------------------
+    # ASSESSMENT META
+    # -----------------------------------------------------
 
     assessment_meta_xml = (
         generate_assessment_meta_xml(
@@ -227,13 +309,28 @@ def create_qti_package(
         )
     )
 
-    manifest_xml = generate_manifest_xml(
-        quiz_ident,
-        meta_ident,
-        quiz_data.get(
-            "title",
-            "CourseCraft Quiz",
-        ),
+    # -----------------------------------------------------
+    # USED MEDIA
+    # -----------------------------------------------------
+
+    media_files = (
+        media_registry.files()
+    )
+
+    # -----------------------------------------------------
+    # MANIFEST
+    # -----------------------------------------------------
+
+    manifest_xml = (
+        generate_manifest_xml(
+            quiz_ident,
+            meta_ident,
+            quiz_data.get(
+                "title",
+                "CourseCraft Quiz",
+            ),
+            media_files=media_files,
+        )
     )
 
     # -----------------------------------------------------
@@ -257,7 +354,7 @@ def create_qti_package(
         )
 
         # -------------------------------------------------
-        # NON-CC ASSESSMENTS DIRECTORY
+        # NON-CC DIRECTORY
         # -------------------------------------------------
 
         non_cc_dir = os.path.join(
@@ -271,7 +368,7 @@ def create_qti_package(
         )
 
         # -------------------------------------------------
-        # ASSESSMENT XML
+        # ASSESSMENT XML FILE
         # -------------------------------------------------
 
         assessment_path = os.path.join(
@@ -290,7 +387,7 @@ def create_qti_package(
             )
 
         # -------------------------------------------------
-        # ASSESSMENT META
+        # ASSESSMENT META FILE
         # -------------------------------------------------
 
         meta_path = os.path.join(
@@ -309,7 +406,7 @@ def create_qti_package(
             )
 
         # -------------------------------------------------
-        # MANIFEST
+        # MANIFEST FILE
         # -------------------------------------------------
 
         manifest_path = os.path.join(
@@ -328,7 +425,7 @@ def create_qti_package(
             )
 
         # -------------------------------------------------
-        # ZIP
+        # ZIP PACKAGE
         # -------------------------------------------------
 
         with zipfile.ZipFile(
@@ -337,10 +434,18 @@ def create_qti_package(
             zipfile.ZIP_DEFLATED,
         ) as package:
 
+            # ---------------------------------------------
+            # MANIFEST
+            # ---------------------------------------------
+
             package.write(
                 manifest_path,
                 "imsmanifest.xml",
             )
+
+            # ---------------------------------------------
+            # ASSESSMENT
+            # ---------------------------------------------
 
             package.write(
                 assessment_path,
@@ -350,6 +455,10 @@ def create_qti_package(
                 ),
             )
 
+            # ---------------------------------------------
+            # ASSESSMENT META
+            # ---------------------------------------------
+
             package.write(
                 meta_path,
                 (
@@ -358,16 +467,77 @@ def create_qti_package(
                 ),
             )
 
-            # Explicitly create the empty folder.
+            # ---------------------------------------------
+            # UPLOADED MEDIA
+            # ---------------------------------------------
+
+            if media_files:
+
+                package.writestr(
+                    "Uploaded Media/",
+                    "",
+                )
+
+            for media in media_files:
+
+                package_path = media.get(
+                    "package_path"
+                )
+
+                data = media.get(
+                    "bytes"
+                )
+
+                if not package_path:
+                    raise ValueError(
+                        "Registered media is missing "
+                        "its package path."
+                    )
+
+                if not data:
+                    raise ValueError(
+                        "Registered media is missing "
+                        "binary data: "
+                        + str(
+                            media.get(
+                                "filename",
+                                package_path,
+                            )
+                        )
+                    )
+
+                package.writestr(
+                    package_path,
+                    data,
+                )
+
+            # ---------------------------------------------
+            # NON-CC DIRECTORY
+            # ---------------------------------------------
+
             package.writestr(
                 "non_cc_assessments/",
                 "",
             )
 
+    # -----------------------------------------------------
+    # RESULT
+    # -----------------------------------------------------
+
     return {
         "output_path": output_path,
         "quiz_ident": quiz_ident,
         "meta_ident": meta_ident,
+        "media": len(
+            media_files
+        ),
+        "media_paths": [
+            media["package_path"]
+            for media in media_files
+        ],
+        "stimuli": len(
+            stimuli
+        ),
         "questions": len(
             quiz_data.get(
                 "questions",

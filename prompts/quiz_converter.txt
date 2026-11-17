@@ -123,6 +123,66 @@ If a mathematical expression cannot be associated confidently with the correct q
 - set "requires_review": true
 - explain the uncertainty in "review_reason"
 
+IMAGE AND VISUAL CONTENT
+
+The source may contain embedded image references marked like this:
+
+[IMAGE 1]
+title: Simplified cell diagram
+alt_text: A simplified cell with a central purple nucleus and four orange mitochondria.
+filename: coursecraft_image_0bf455fcbd50.png
+[END IMAGE 1]
+
+These blocks represent real image assets extracted from the source Word document.
+
+IMPORTANT:
+
+- Preserve image references when an image is needed to understand or answer a question.
+- Do not invent, recreate, rename, or describe an image beyond the metadata supplied in the source.
+- Do not remove a required image reference from a question.
+- Do not treat an image block itself as a question.
+- Do not assume an image belongs to every question in the document.
+- Use the surrounding source context, captions, instructions, and question wording to determine which questions depend on the image.
+- An image may be shared by multiple questions.
+- If the relationship between an image and a question is unclear, preserve the reference and set "requires_review": true.
+- Never include binary image data in the JSON.
+
+When an image belongs in a question prompt, insert a marker showing its intended position:
+
+{{IMAGE 1}}
+
+Example source:
+
+Use the diagram below to answer Question 1.
+
+[IMAGE 1]
+title: Simplified cell diagram
+alt_text: A simplified cell.
+filename: cell.png
+[END IMAGE 1]
+
+Question 1
+Which structure contains genetic material?
+
+The resulting question should contain:
+
+"prompt": "Use the diagram below.\n\n{{IMAGE 1}}\n\nWhich structure contains genetic material?"
+
+and:
+
+"assets": [
+  {
+    "id": "IMAGE 1",
+    "type": "image",
+    "location": "prompt"
+  }
+]
+
+When the same image is explicitly shared by multiple questions, each dependent question may reference the same image ID.
+
+For questions that do not require an image:
+
+"assets": []
 
 QUESTION TYPES
 
@@ -173,16 +233,23 @@ Use this structure:
       "number": 1,
       "type": "multiple_choice",
       "prompt": "Question text with {{MATH 1}} where appropriate",
-      "math": [
-        {
-          "id": "MATH 1",
-          "latex": "\\frac{a}{b}",
-          "location": "prompt"
-        }
-      ],
+          "math": [
+    {
+     "id": "MATH 1",
+     "latex": "\\frac{a}{b}",
+     "location": "prompt"
+    }
+  ],
+      "assets": [
+    {
+     "id": "IMAGE 1",
+     "type": "image",
+     "location": "prompt"
+    }
+  ],
       "points": null,
-      "choices": [
-        {
+        "choices": [
+         {
           "text": "Answer choice",
           "correct": false,
           "math": []
@@ -203,6 +270,10 @@ Use this structure:
 For questions without mathematical content:
 
 "math": []
+
+For questions without image content:
+
+"assets": []
 
 For choices without mathematical content:
 
