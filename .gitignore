@@ -54,3 +54,15 @@ coursecraft_stem_quiz_test.docx
 stem_ai_result.json
 CourseCraft_Test_01_Rich_Visual_Quiz.docx
 image_test_output/
+
+# CourseCraft V3 local development artifacts
+coursecraft_current_code.txt
+CourseCraft_Test_02_Universal_Rich_Document.docx
+create_universal_test.py
+test02_image_a.png
+test02_image_b.png
+test02_image_c.png
+test02_image_d.png
+
+# Streamlit local secrets
+.streamlit/secrets.toml
