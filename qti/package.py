@@ -198,6 +198,8 @@ def create_qti_package(
     settings=None,
     stimuli=None,
     assets=None,
+    ordered_items=None,
+
 ):
     """
     Build a Canvas-style QTI package.
@@ -294,9 +296,9 @@ def create_qti_package(
             settings=final_settings,
             stimuli=stimuli,
             media_registry=media_registry,
+            ordered_items=ordered_items,
         )
     )
-
     # -----------------------------------------------------
     # ASSESSMENT META
     # -----------------------------------------------------

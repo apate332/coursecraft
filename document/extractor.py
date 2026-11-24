@@ -50,6 +50,100 @@ def _paragraph_style(paragraph):
         "level": level,
     }
 
+def _paragraph_list_info(
+    paragraph,
+):
+    """
+    Extract Word numbering/list metadata from a paragraph.
+
+    Word automatic list markers such as:
+
+        a.
+        b.
+        c.
+
+    are often NOT included in paragraph.text.
+
+    The actual paragraph may therefore contain only:
+
+        "$0.22"
+
+    while Word visually displays:
+
+        "a. $0.22"
+
+    Preserve the numbering metadata so CourseCraft can
+    recognize these paragraphs as answer choices.
+    """
+
+    paragraph_properties = (
+        paragraph._p.pPr
+    )
+
+    if paragraph_properties is None:
+
+        return {
+            "is_list_item": False,
+            "list_level": None,
+            "num_id": None,
+        }
+
+    num_properties = (
+        paragraph_properties.numPr
+    )
+
+    if num_properties is None:
+
+        return {
+            "is_list_item": False,
+            "list_level": None,
+            "num_id": None,
+        }
+
+    list_level = None
+    num_id = None
+
+    if (
+        num_properties.ilvl
+        is not None
+    ):
+
+        try:
+
+            list_level = int(
+                num_properties.ilvl.val
+            )
+
+        except (
+            TypeError,
+            ValueError,
+        ):
+
+            list_level = None
+
+    if (
+        num_properties.numId
+        is not None
+    ):
+
+        try:
+
+            num_id = int(
+                num_properties.numId.val
+            )
+
+        except (
+            TypeError,
+            ValueError,
+        ):
+
+            num_id = None
+
+    return {
+        "is_list_item": True,
+        "list_level": list_level,
+        "num_id": num_id,
+    }
 
 def _extract_document(
     file_path,
@@ -86,19 +180,74 @@ def _extract_document(
 
         if isinstance(block, Paragraph):
 
-            text = block.text.strip()
-            style = _paragraph_style(block)
+            text = (
+                block.text.strip()
+            )
+
+            style = (
+                _paragraph_style(
+                    block
+                )
+            )
+
+            list_info = (
+                _paragraph_list_info(
+                    block
+                )
+            )
 
             if text:
                 content.append(text)
 
                 blocks.append(
                     {
-                        "index": block_index,
-                        "type": style["type"],
-                        "text": text,
-                        "style": style["style"],
-                        "level": style["level"],
+                        "index": (
+                            block_index
+                        ),
+
+                        "type": (
+                            style[
+                                "type"
+                            ]
+                        ),
+
+                        "text": (
+                            text
+                        ),
+
+                        "style": (
+                            style[
+                                "style"
+                            ]
+                        ),
+
+                        "level": (
+                            style[
+                                "level"
+                            ]
+                        ),
+
+                        # -----------------------------
+                        # WORD LIST METADATA
+                        # -----------------------------
+
+                        "is_list_item": (
+                            list_info[
+                                "is_list_item"
+                            ]
+                        ),
+
+                        "list_level": (
+                            list_info[
+                                "list_level"
+                            ]
+                        ),
+
+                        "num_id": (
+                            list_info[
+                                "num_id"
+                            ]
+                        ),
                     }
                 )
 
@@ -174,24 +323,60 @@ def _extract_document(
                     asset = {
                         "id": image_id,
                         "type": "image",
+
                         "filename": image[
                             "filename"
                         ],
+
                         "content_type": image[
                             "content_type"
                         ],
+
                         "title": image[
                             "title"
                         ],
+
                         "alt_text": image[
                             "alt_text"
                         ],
+
                         "word_name": image[
                             "word_name"
                         ],
+
                         "relationship_id": image[
                             "relationship_id"
                         ],
+
+                        # ---------------------------------
+                        # WORD DISPLAY METADATA
+                        # ---------------------------------
+
+                        "width_emu": image.get(
+                            "width_emu"
+                        ),
+
+                        "height_emu": image.get(
+                            "height_emu"
+                        ),
+
+                        "width_inches": image.get(
+                            "width_inches"
+                        ),
+
+                        "height_inches": image.get(
+                            "height_inches"
+                        ),
+
+                        "alignment": image.get(
+                            "alignment",
+                            "left",
+                        ),
+
+                        # ---------------------------------
+                        # RAW MEDIA
+                        # ---------------------------------
+
                         "bytes": image[
                             "bytes"
                         ],
@@ -234,19 +419,49 @@ def _extract_document(
                         {
                             "index": block_index,
                             "type": "image",
+
                             "id": image_id,
+
                             "filename": asset[
                                 "filename"
                             ],
+
                             "content_type": asset[
                                 "content_type"
                             ],
+
                             "title": asset[
                                 "title"
                             ],
+
                             "alt_text": asset[
                                 "alt_text"
                             ],
+
+                            # ---------------------------------
+                            # PRESERVE WORD PRESENTATION
+                            # ---------------------------------
+
+                            "width_emu": asset.get(
+                                "width_emu"
+                            ),
+
+                            "height_emu": asset.get(
+                                "height_emu"
+                            ),
+
+                            "width_inches": asset.get(
+                                "width_inches"
+                            ),
+
+                            "height_inches": asset.get(
+                                "height_inches"
+                            ),
+
+                            "alignment": asset.get(
+                                "alignment",
+                                "left",
+                            ),
                         }
                     )
 

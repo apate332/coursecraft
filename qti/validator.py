@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
@@ -29,12 +30,36 @@ CANVAS_NS = {
     )
 }
 
+GRADED_TYPES = {
+    "multiple_choice_question",
+    "multiple_answers_question",
+    "numerical_question",
+    "true_false_question",
+    "essay_question",
+    "short_answer_question",
+    "file_upload_question",
+    "matching_question",
+}
+
+
+RICH_CONTENT_TYPES = {
+    "text_only_question",
+}
+
+
+SUPPORTED_TYPES = (
+    GRADED_TYPES
+    | RICH_CONTENT_TYPES
+)
 
 # =========================================================
 # HELPERS
 # =========================================================
 
-def metadata_value(item, field_name):
+def metadata_value(
+    item,
+    field_name,
+):
     """
     Read a Canvas QTI metadata field from an item.
     """
@@ -60,6 +85,7 @@ def metadata_value(item, field_name):
             label is not None
             and label.text == field_name
         ):
+
             if entry is None:
                 return None
 
@@ -69,6 +95,10 @@ def metadata_value(item, field_name):
 
 
 def numeric_text(element):
+    """
+    Safely convert XML text to float.
+    """
+
     if element is None:
         return None
 
@@ -79,8 +109,51 @@ def numeric_text(element):
         return float(
             element.text.strip()
         )
+
     except ValueError:
         return None
+
+
+def canvas_media_references(
+    xml_text,
+):
+    """
+    Find media referenced using Canvas package paths.
+
+    Example:
+
+        $IMS-CC-FILEBASE$/Uploaded Media/image.png
+
+    Returns package-relative paths such as:
+
+        Uploaded Media/image.png
+    """
+
+    if not xml_text:
+        return set()
+
+    pattern = re.compile(
+        r"\$IMS-CC-FILEBASE\$/"
+        r"([^\"'<>]+)"
+    )
+
+    references = set()
+
+    for match in pattern.finditer(
+        xml_text
+    ):
+
+        reference = (
+            match.group(1)
+            .strip()
+        )
+
+        if reference:
+            references.add(
+                reference
+            )
+
+    return references
 
 
 # =========================================================
@@ -94,22 +167,21 @@ def validate_qti_package(
     """
     Validate CourseCraft's Canvas New Quiz package.
 
-    This validates:
+    Supports:
 
-    - ZIP integrity
-    - IMS Common Cartridge manifest
+    - graded questions
+    - shared stimulus/text items
+    - images and Uploaded Media
+    - stimulus/question relationships
+    - numeric questions
+    - multiple choice
+    - multiple answer
+    - manifest resources
     - Canvas assessment metadata
-    - assessment XML
-    - question metadata
-    - choice cardinality
-    - numeric response structure
-    - numeric tolerance/range
-    - manifest dependencies
-    - package paths
 
-    Passing this validator does not guarantee that
-    Canvas will import the package, but it catches
-    the major structural problems locally.
+    Returns:
+
+        results, errors, warnings
     """
 
     results = []
@@ -117,57 +189,98 @@ def validate_qti_package(
     warnings = []
 
     # =====================================================
-    # ZIP
+    # ZIP EXISTS
     # =====================================================
 
-    if not os.path.exists(zip_path):
+    if not os.path.exists(
+        zip_path
+    ):
+
         errors.append(
-            f"Package does not exist: {zip_path}"
+            f"Package does not exist: "
+            f"{zip_path}"
         )
 
-        return results, errors, warnings
+        return (
+            results,
+            errors,
+            warnings,
+        )
 
-    if not zipfile.is_zipfile(zip_path):
+    if not zipfile.is_zipfile(
+        zip_path
+    ):
+
         errors.append(
             "File is not a valid ZIP archive."
         )
 
-        return results, errors, warnings
+        return (
+            results,
+            errors,
+            warnings,
+        )
 
     results.append(
         "Valid ZIP archive"
     )
+
+    # =====================================================
+    # OPEN ZIP
+    # =====================================================
 
     with zipfile.ZipFile(
         zip_path,
         "r",
     ) as package:
 
-        bad_file = package.testzip()
+        bad_file = (
+            package.testzip()
+        )
 
         if bad_file is not None:
+
             errors.append(
-                f"Corrupt ZIP entry: {bad_file}"
+                f"Corrupt ZIP entry: "
+                f"{bad_file}"
             )
 
-            return results, errors, warnings
+            return (
+                results,
+                errors,
+                warnings,
+            )
 
         results.append(
             "ZIP integrity passed"
         )
 
-        names = package.namelist()
+        names = (
+            package.namelist()
+        )
+
+        name_set = set(
+            names
+        )
 
         # =================================================
         # REQUIRED PACKAGE CONTENT
         # =================================================
 
-        if "imsmanifest.xml" not in names:
+        if (
+            "imsmanifest.xml"
+            not in name_set
+        ):
+
             errors.append(
                 "imsmanifest.xml is missing."
             )
 
-            return results, errors, warnings
+            return (
+                results,
+                errors,
+                warnings,
+            )
 
         results.append(
             "imsmanifest.xml found"
@@ -175,24 +288,34 @@ def validate_qti_package(
 
         if (
             "non_cc_assessments/"
-            not in names
+            not in name_set
         ):
+
             warnings.append(
-                "non_cc_assessments/ folder "
-                "is not present."
+                "non_cc_assessments/ "
+                "folder is not present."
             )
+
         else:
+
             results.append(
                 "non_cc_assessments/ found"
             )
 
+        # =================================================
+        # FIND ASSESSMENT FILES
+        # =================================================
+
         assessment_files = [
             name
             for name in names
-            if name.endswith(".xml")
-            and name != "imsmanifest.xml"
-            and not name.endswith(
-                "assessment_meta.xml"
+            if (
+                name.endswith(".xml")
+                and name
+                != "imsmanifest.xml"
+                and not name.endswith(
+                    "assessment_meta.xml"
+                )
             )
         ]
 
@@ -204,27 +327,51 @@ def validate_qti_package(
             )
         ]
 
-        if len(assessment_files) != 1:
+        if (
+            len(
+                assessment_files
+            )
+            != 1
+        ):
+
             errors.append(
-                "Expected exactly one assessment XML "
-                f"but found {len(assessment_files)}."
+                "Expected exactly one "
+                "assessment XML but found "
+                f"{len(assessment_files)}."
             )
 
-            return results, errors, warnings
-
-        if len(meta_files) != 1:
-            errors.append(
-                "Expected exactly one assessment_meta.xml "
-                f"but found {len(meta_files)}."
+            return (
+                results,
+                errors,
+                warnings,
             )
 
-            return results, errors, warnings
+        if (
+            len(
+                meta_files
+            )
+            != 1
+        ):
+
+            errors.append(
+                "Expected exactly one "
+                "assessment_meta.xml but found "
+                f"{len(meta_files)}."
+            )
+
+            return (
+                results,
+                errors,
+                warnings,
+            )
 
         assessment_relative = (
             assessment_files[0]
         )
 
-        meta_relative = meta_files[0]
+        meta_relative = (
+            meta_files[0]
+        )
 
         results.append(
             "One assessment XML found"
@@ -235,7 +382,7 @@ def validate_qti_package(
         )
 
         # =================================================
-        # EXTRACT
+        # TEMP EXTRACTION
         # =================================================
 
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -260,10 +407,11 @@ def validate_qti_package(
             )
 
             # =============================================
-            # XML PARSING
+            # PARSE MANIFEST
             # =============================================
 
             try:
+
                 manifest_tree = ET.parse(
                     manifest_path
                 )
@@ -279,7 +427,8 @@ def validate_qti_package(
             except ET.ParseError as error:
 
                 errors.append(
-                    f"Manifest XML error: {error}"
+                    "Manifest XML error: "
+                    f"{error}"
                 )
 
                 return (
@@ -288,7 +437,12 @@ def validate_qti_package(
                     warnings,
                 )
 
+            # =============================================
+            # PARSE ASSESSMENT
+            # =============================================
+
             try:
+
                 assessment_tree = ET.parse(
                     assessment_path
                 )
@@ -304,7 +458,8 @@ def validate_qti_package(
             except ET.ParseError as error:
 
                 errors.append(
-                    f"Assessment XML error: {error}"
+                    "Assessment XML error: "
+                    f"{error}"
                 )
 
                 return (
@@ -313,7 +468,12 @@ def validate_qti_package(
                     warnings,
                 )
 
+            # =============================================
+            # PARSE ASSESSMENT META
+            # =============================================
+
             try:
+
                 meta_tree = ET.parse(
                     meta_path
                 )
@@ -354,22 +514,29 @@ def validate_qti_package(
                 manifest_root.tag
                 != expected_manifest_tag
             ):
+
                 errors.append(
                     "Manifest is not using the "
-                    "IMS Common Cartridge 1.1 namespace."
+                    "IMS Common Cartridge 1.1 "
+                    "namespace."
                 )
+
             else:
+
                 results.append(
-                    "IMS Common Cartridge namespace passed"
+                    "IMS Common Cartridge "
+                    "namespace passed"
                 )
 
             # =============================================
             # MANIFEST METADATA
             # =============================================
 
-            schema = manifest_root.find(
-                ".//cc:schema",
-                MANIFEST_NS,
+            schema = (
+                manifest_root.find(
+                    ".//cc:schema",
+                    MANIFEST_NS,
+                )
             )
 
             schema_version = (
@@ -381,12 +548,17 @@ def validate_qti_package(
 
             if (
                 schema is None
-                or schema.text != "IMS Content"
+                or schema.text
+                != "IMS Content"
             ):
+
                 errors.append(
-                    "Manifest schema is not IMS Content."
+                    "Manifest schema "
+                    "is not IMS Content."
                 )
+
             else:
+
                 results.append(
                     "Manifest schema = IMS Content"
                 )
@@ -396,11 +568,14 @@ def validate_qti_package(
                 or schema_version.text
                 != "1.1.3"
             ):
+
                 errors.append(
                     "Manifest schemaversion "
                     "is not 1.1.3."
                 )
+
             else:
+
                 results.append(
                     "Manifest version = 1.1.3"
                 )
@@ -409,56 +584,94 @@ def validate_qti_package(
             # MANIFEST RESOURCES
             # =============================================
 
-            resources = manifest_root.findall(
-                ".//cc:resource",
-                MANIFEST_NS,
+            resources = (
+                manifest_root.findall(
+                    ".//cc:resource",
+                    MANIFEST_NS,
+                )
             )
 
             qti_resources = [
                 resource
-                for resource in resources
-                if resource.attrib.get(
-                    "type"
+                for resource
+                in resources
+                if (
+                    resource.attrib.get(
+                        "type"
+                    )
+                    == "imsqti_xmlv1p2"
                 )
-                == "imsqti_xmlv1p2"
             ]
 
             meta_resources = [
                 resource
-                for resource in resources
-                if resource.attrib.get(
-                    "type"
-                )
-                == (
-                    "associatedcontent/"
-                    "imscc_xmlv1p1/"
-                    "learning-application-resource"
+                for resource
+                in resources
+                if (
+                    resource.attrib.get(
+                        "type"
+                    )
+                    == (
+                        "associatedcontent/"
+                        "imscc_xmlv1p1/"
+                        "learning-application-resource"
+                    )
                 )
             ]
 
-            if len(qti_resources) != 1:
+            if (
+                len(
+                    qti_resources
+                )
+                != 1
+            ):
+
                 errors.append(
                     "Expected one QTI resource "
-                    f"but found {len(qti_resources)}."
-                )
-            else:
-                results.append(
-                    "One QTI manifest resource found"
+                    f"but found "
+                    f"{len(qti_resources)}."
                 )
 
-            if len(meta_resources) != 1:
-                errors.append(
-                    "Expected one Canvas metadata resource "
-                    f"but found {len(meta_resources)}."
-                )
             else:
+
                 results.append(
-                    "One metadata manifest resource found"
+                    "One QTI manifest "
+                    "resource found"
                 )
 
             if (
-                len(qti_resources) == 1
-                and len(meta_resources) == 1
+                len(
+                    meta_resources
+                )
+                != 1
+            ):
+
+                errors.append(
+                    "Expected one Canvas "
+                    "metadata resource but found "
+                    f"{len(meta_resources)}."
+                )
+
+            else:
+
+                results.append(
+                    "One metadata manifest "
+                    "resource found"
+                )
+
+            # =============================================
+            # MANIFEST DEPENDENCY
+            # =============================================
+
+            if (
+                len(
+                    qti_resources
+                )
+                == 1
+                and len(
+                    meta_resources
+                )
+                == 1
             ):
 
                 qti_resource = (
@@ -489,13 +702,18 @@ def validate_qti_package(
                     )
                     != meta_ident
                 ):
+
                     errors.append(
-                        "QTI resource dependency does "
-                        "not reference assessment metadata."
+                        "QTI resource dependency "
+                        "does not reference "
+                        "assessment metadata."
                     )
+
                 else:
+
                     results.append(
-                        "Assessment metadata dependency passed"
+                        "Assessment metadata "
+                        "dependency passed"
                     )
 
             # =============================================
@@ -504,16 +722,21 @@ def validate_qti_package(
 
             manifest_files = []
 
-            for element in manifest_root.findall(
-                ".//cc:file",
-                MANIFEST_NS,
+            for element in (
+                manifest_root.findall(
+                    ".//cc:file",
+                    MANIFEST_NS,
+                )
             ):
 
-                href = element.attrib.get(
-                    "href"
+                href = (
+                    element.attrib.get(
+                        "href"
+                    )
                 )
 
                 if href:
+
                     manifest_files.append(
                         href
                     )
@@ -522,33 +745,45 @@ def validate_qti_package(
                 assessment_relative
                 not in manifest_files
             ):
+
                 errors.append(
                     "Manifest does not reference "
                     "the assessment XML path."
                 )
+
             else:
+
                 results.append(
-                    "Manifest references assessment XML"
+                    "Manifest references "
+                    "assessment XML"
                 )
 
             if (
                 meta_relative
                 not in manifest_files
             ):
+
                 errors.append(
                     "Manifest does not reference "
                     "assessment_meta.xml."
                 )
+
             else:
+
                 results.append(
-                    "Manifest references assessment metadata"
+                    "Manifest references "
+                    "assessment metadata"
                 )
 
-            for path in manifest_files:
+            for path in (
+                manifest_files
+            ):
 
-                if path not in names:
+                if path not in name_set:
+
                     errors.append(
-                        "Manifest references missing file: "
+                        "Manifest references "
+                        "missing file: "
                         f"{path}"
                     )
 
@@ -566,11 +801,15 @@ def validate_qti_package(
                 meta_root.tag
                 != expected_meta_tag
             ):
+
                 errors.append(
-                    "assessment_meta.xml is not "
-                    "using Canvas cccv1p0 namespace."
+                    "assessment_meta.xml "
+                    "is not using Canvas "
+                    "cccv1p0 namespace."
                 )
+
             else:
+
                 results.append(
                     "Canvas assessment metadata "
                     "namespace passed"
@@ -580,38 +819,55 @@ def validate_qti_package(
             # META POINTS
             # =============================================
 
-            points_element = meta_root.find(
-                "canvas:points_possible",
-                CANVAS_NS,
+            points_element = (
+                meta_root.find(
+                    "canvas:points_possible",
+                    CANVAS_NS,
+                )
             )
 
-            meta_points = numeric_text(
-                points_element
+            meta_points = (
+                numeric_text(
+                    points_element
+                )
             )
 
-            if meta_points is None:
+            if (
+                meta_points
+                is None
+            ):
+
                 errors.append(
                     "Canvas metadata is missing "
                     "points_possible."
                 )
+
             else:
+
                 results.append(
-                    "Canvas points_possible found: "
-                    f"{meta_points:g}"
+                    "Canvas points_possible "
+                    f"found: {meta_points:g}"
                 )
 
             # =============================================
-            # ASSESSMENT STRUCTURE
+            # ASSESSMENT
             # =============================================
 
-            assessment = assessment_root.find(
-                "qti:assessment",
-                QTI_NS,
+            assessment = (
+                assessment_root.find(
+                    "qti:assessment",
+                    QTI_NS,
+                )
             )
 
-            if assessment is None:
+            if (
+                assessment
+                is None
+            ):
+
                 errors.append(
-                    "Assessment element is missing."
+                    "Assessment element "
+                    "is missing."
                 )
 
                 return (
@@ -624,12 +880,15 @@ def validate_qti_package(
                 "QTI assessment element found"
             )
 
-            section = assessment.find(
-                "qti:section",
-                QTI_NS,
+            section = (
+                assessment.find(
+                    "qti:section",
+                    QTI_NS,
+                )
             )
 
             if section is None:
+
                 errors.append(
                     "root_section is missing."
                 )
@@ -644,110 +903,359 @@ def validate_qti_package(
                 "QTI section found"
             )
 
-            items = section.findall(
-                "qti:item",
-                QTI_NS,
+            # =============================================
+            # ALL ITEMS
+            # =============================================
+
+            items = (
+                section.findall(
+                    "qti:item",
+                    QTI_NS,
+                )
+            )
+
+            # =============================================
+            # CLASSIFY ITEMS
+            # =============================================
+
+            graded_items = []
+            rich_items = []
+            unknown_items = []
+
+            for item in items:
+
+                question_type = (
+                    metadata_value(
+                        item,
+                        "question_type",
+                    )
+                )
+
+                if (
+                    question_type
+                    in GRADED_TYPES
+                ):
+
+                    graded_items.append(
+                        item
+                    )
+
+                elif (
+                    question_type
+                    in RICH_CONTENT_TYPES
+                ):
+
+                    rich_items.append(
+                        item
+                    )
+
+                else:
+
+                    unknown_items.append(
+                        item
+                    )
+
+            results.append(
+                "Assessment contains "
+                f"{len(graded_items)} "
+                "graded question(s)"
             )
 
             results.append(
-                f"Assessment contains "
-                f"{len(items)} question(s)"
+                "Assessment contains "
+                f"{len(rich_items)} "
+                "rich-content/stimulus item(s)"
             )
 
-            if (
-                expected_questions is not None
-                and len(items)
-                != expected_questions
+            # =============================================
+            # UNKNOWN TYPES
+            # =============================================
+
+            for item in (
+                unknown_items
             ):
+
+                title = (
+                    item.attrib.get(
+                        "title"
+                    )
+                    or "Untitled item"
+                )
+
+                question_type = (
+                    metadata_value(
+                        item,
+                        "question_type",
+                    )
+                )
+
                 errors.append(
-                    f"Expected {expected_questions} "
-                    f"questions but found "
-                    f"{len(items)}."
+                    f"{title}: unsupported "
+                    "question_type "
+                    f"{question_type!r}."
                 )
 
             # =============================================
-            # QUESTION VALIDATION
+            # EXPECTED GRADED QUESTION COUNT
+            # =============================================
+
+            if (
+                expected_questions
+                is not None
+                and len(
+                    graded_items
+                )
+                != expected_questions
+            ):
+
+                errors.append(
+                    f"Expected "
+                    f"{expected_questions} "
+                    "graded questions but found "
+                    f"{len(graded_items)}."
+                )
+
+            # =============================================
+            # ITEM IDENTIFIERS
+            # =============================================
+
+            item_idents = set()
+
+            for item in items:
+
+                ident = (
+                    item.attrib.get(
+                        "ident"
+                    )
+                )
+
+                if not ident:
+
+                    errors.append(
+                        "QTI item is missing ident."
+                    )
+
+                    continue
+
+                if (
+                    ident
+                    in item_idents
+                ):
+
+                    errors.append(
+                        "Duplicate QTI item ident: "
+                        f"{ident}"
+                    )
+
+                item_idents.add(
+                    ident
+                )
+
+            # =============================================
+            # STIMULUS VALIDATION
+            # =============================================
+
+            stimulus_idents = set()
+
+            for item in (
+                rich_items
+            ):
+
+                title = (
+                    item.attrib.get(
+                        "title"
+                    )
+                    or "Rich content"
+                )
+
+                ident = (
+                    item.attrib.get(
+                        "ident"
+                    )
+                )
+
+                if ident:
+
+                    stimulus_idents.add(
+                        ident
+                    )
+
+                points_value = (
+                    metadata_value(
+                        item,
+                        "points_possible",
+                    )
+                )
+
+                try:
+
+                    points = float(
+                        points_value
+                        or 0
+                    )
+
+                    if (
+                        abs(points)
+                        > 0.0001
+                    ):
+
+                        errors.append(
+                            f"{title}: "
+                            "rich-content item "
+                            "must have 0 points."
+                        )
+
+                except ValueError:
+
+                    errors.append(
+                        f"{title}: invalid "
+                        "points_possible."
+                    )
+
+                presentation = (
+                    item.find(
+                        "qti:presentation",
+                        QTI_NS,
+                    )
+                )
+
+                if (
+                    presentation
+                    is None
+                ):
+
+                    errors.append(
+                        f"{title}: stimulus "
+                        "presentation is missing."
+                    )
+
+            # =============================================
+            # GRADED QUESTIONS
             # =============================================
 
             total_points = 0.0
 
             numeric_count = 0
 
-            allowed_types = {
-                "multiple_choice_question",
-                "multiple_answers_question",
-                "numerical_question",
-            }
+            attached_count = 0
 
             for item_index, item in enumerate(
-                items,
+                graded_items,
                 start=1,
             ):
 
-                title = item.attrib.get(
-                    "title"
-                ) or f"Item {item_index}"
-
-                question_type = metadata_value(
-                    item,
-                    "question_type",
+                title = (
+                    item.attrib.get(
+                        "title"
+                    )
+                    or (
+                        f"Question "
+                        f"{item_index}"
+                    )
                 )
 
-                if (
-                    question_type
-                    not in allowed_types
-                ):
-                    errors.append(
-                        f"{title}: unsupported "
-                        f"question_type "
-                        f"{question_type!r}."
+                question_type = (
+                    metadata_value(
+                        item,
+                        "question_type",
                     )
-
-                    continue
+                )
 
                 # -----------------------------------------
-                # REQUIRED CANVAS METADATA
+                # REQUIRED METADATA
                 # -----------------------------------------
 
                 required_metadata = [
                     "question_type",
                     "points_possible",
-                    "original_answer_ids",
-                    "assessment_question_identifierref",
+                    (
+                        "assessment_question_"
+                        "identifierref"
+                    ),
                     "calculator_type",
                 ]
 
-                for field_name in required_metadata:
+                if question_type in {
+                        "multiple_choice_question",
+                        "multiple_answers_question",
+                        "true_false_question",
+                        "short_answer_question",
+                    }:
+                        required_metadata.append(
+                           "original_answer_ids"
+                        )
 
-                    value = metadata_value(
-                        item,
-                        field_name,
+                for field_name in (
+                    required_metadata
+                ):
+
+                    value = (
+                        metadata_value(
+                            item,
+                            field_name,
+                        )
                     )
 
-                    if (
-                        value is None
-                        and field_name
-                        != "original_answer_ids"
-                    ):
+                    if value is None:
+
                         errors.append(
                             f"{title}: missing "
                             f"{field_name}."
                         )
 
-                points_value = metadata_value(
-                    item,
-                    "points_possible",
+                # -----------------------------------------
+                # POINTS
+                # -----------------------------------------
+
+                points_value = (
+                    metadata_value(
+                        item,
+                        "points_possible",
+                    )
                 )
 
                 try:
+
                     total_points += float(
-                        points_value or 0
+                        points_value
+                        or 0
                     )
+
                 except ValueError:
+
                     errors.append(
                         f"{title}: invalid "
                         "points_possible."
                     )
+
+                # -----------------------------------------
+                # PARENT STIMULUS
+                # -----------------------------------------
+
+                parent_ident = (
+                    metadata_value(
+                        item,
+                        (
+                            "parent_stimulus_"
+                            "item_ident"
+                        ),
+                    )
+                )
+
+                if parent_ident:
+
+                    attached_count += 1
+
+                    if (
+                        parent_ident
+                        not in stimulus_idents
+                    ):
+
+                        errors.append(
+                            f"{title}: references "
+                            "missing stimulus "
+                            f"{parent_ident}."
+                        )
 
                 # -----------------------------------------
                 # MULTIPLE CHOICE
@@ -758,12 +1266,18 @@ def validate_qti_package(
                     == "multiple_choice_question"
                 ):
 
-                    response = item.find(
-                        ".//qti:response_lid",
-                        QTI_NS,
+                    response = (
+                        item.find(
+                            ".//qti:response_lid",
+                            QTI_NS,
+                        )
                     )
 
-                    if response is None:
+                    if (
+                        response
+                        is None
+                    ):
+
                         errors.append(
                             f"{title}: missing "
                             "response_lid."
@@ -775,9 +1289,11 @@ def validate_qti_package(
                         )
                         != "Single"
                     ):
+
                         errors.append(
-                            f"{title}: Multiple Choice "
-                            "must use Single cardinality."
+                            f"{title}: Multiple "
+                            "Choice must use "
+                            "Single cardinality."
                         )
 
                 # -----------------------------------------
@@ -789,12 +1305,18 @@ def validate_qti_package(
                     == "multiple_answers_question"
                 ):
 
-                    response = item.find(
-                        ".//qti:response_lid",
-                        QTI_NS,
+                    response = (
+                        item.find(
+                            ".//qti:response_lid",
+                            QTI_NS,
+                        )
                     )
 
-                    if response is None:
+                    if (
+                        response
+                        is None
+                    ):
+
                         errors.append(
                             f"{title}: missing "
                             "response_lid."
@@ -806,9 +1328,160 @@ def validate_qti_package(
                         )
                         != "Multiple"
                     ):
+
                         errors.append(
-                            f"{title}: Multiple Answer "
-                            "must use Multiple cardinality."
+                            f"{title}: Multiple "
+                            "Answer must use "
+                            "Multiple cardinality."
+                        )
+
+                # -----------------------------------------
+                # TRUE / FALSE
+                # -----------------------------------------
+
+                elif (
+                    question_type
+                    == "true_false_question"
+                ):
+
+                    response = item.find(
+                        ".//qti:response_lid",
+                        QTI_NS,
+                    )
+
+                    if response is None:
+
+                        errors.append(
+                            f"{title}: True/False "
+                            "is missing response_lid."
+                        )
+
+                    elif (
+                        response.attrib.get(
+                            "rcardinality"
+                        )
+                        != "Single"
+                    ):
+
+                        errors.append(
+                            f"{title}: True/False "
+                            "must use Single cardinality."
+                        )
+
+                    labels = item.findall(
+                        ".//qti:response_label",
+                        QTI_NS,
+                    )
+
+                    if len(labels) != 2:
+
+                        errors.append(
+                            f"{title}: True/False "
+                            "must contain exactly "
+                            "two answer choices."
+                        )
+
+                # -----------------------------------------
+                # ESSAY
+                # -----------------------------------------
+
+                elif (
+                    question_type
+                    == "essay_question"
+                ):
+
+                    response = item.find(
+                        ".//qti:response_str",
+                        QTI_NS,
+                    )
+
+                    if response is None:
+
+                        errors.append(
+                            f"{title}: Essay question "
+                            "is missing response_str."
+                        )
+
+                    elif (
+                        response.attrib.get(
+                            "rcardinality"
+                        )
+                        != "Single"
+                    ):
+
+                        errors.append(
+                            f"{title}: Essay response "
+                            "must use Single cardinality."
+                        )
+
+                    render_fib = item.find(
+                        ".//qti:render_fib",
+                        QTI_NS,
+                    )
+
+                    if render_fib is None:
+
+                        errors.append(
+                            f"{title}: Essay question "
+                            "is missing its text-entry "
+                            "response field."
+                        )
+
+                # -----------------------------------------
+                # FILL IN THE BLANK / SHORT ANSWER
+                # -----------------------------------------
+
+                elif (
+                    question_type
+                    == "short_answer_question"
+                ):
+
+                    response = item.find(
+                        ".//qti:response_str",
+                        QTI_NS,
+                    )
+
+                    if response is None:
+
+                        errors.append(
+                            f"{title}: Fill in the Blank "
+                            "is missing response_str."
+                        )
+
+                    elif (
+                        response.attrib.get(
+                            "rcardinality"
+                        )
+                        != "Single"
+                    ):
+
+                        errors.append(
+                            f"{title}: Fill in the Blank "
+                            "must use Single cardinality."
+                        )
+
+                    render_fib = item.find(
+                        ".//qti:render_fib",
+                        QTI_NS,
+                    )
+
+                    if render_fib is None:
+
+                        errors.append(
+                            f"{title}: Fill in the Blank "
+                            "is missing render_fib."
+                        )
+
+                    accepted = item.findall(
+                        ".//qti:varequal",
+                        QTI_NS,
+                    )
+
+                    if not accepted:
+
+                        errors.append(
+                            f"{title}: Fill in the Blank "
+                            "has no accepted answers."
                         )
 
                 # -----------------------------------------
@@ -822,12 +1495,18 @@ def validate_qti_package(
 
                     numeric_count += 1
 
-                    response = item.find(
-                        ".//qti:response_str",
-                        QTI_NS,
+                    response = (
+                        item.find(
+                            ".//qti:response_str",
+                            QTI_NS,
+                        )
                     )
 
-                    if response is None:
+                    if (
+                        response
+                        is None
+                    ):
+
                         errors.append(
                             f"{title}: missing "
                             "response_str."
@@ -841,17 +1520,25 @@ def validate_qti_package(
                         )
                         != "Single"
                     ):
+
                         errors.append(
-                            f"{title}: numeric response "
-                            "must use Single cardinality."
+                            f"{title}: numeric "
+                            "response must use "
+                            "Single cardinality."
                         )
 
-                    render_fib = response.find(
-                        "qti:render_fib",
-                        QTI_NS,
+                    render_fib = (
+                        response.find(
+                            "qti:render_fib",
+                            QTI_NS,
+                        )
                     )
 
-                    if render_fib is None:
+                    if (
+                        render_fib
+                        is None
+                    ):
+
                         errors.append(
                             f"{title}: missing "
                             "render_fib."
@@ -865,9 +1552,11 @@ def validate_qti_package(
                         )
                         != "Decimal"
                     ):
+
                         errors.append(
-                            f"{title}: numeric render_fib "
-                            "must use Decimal."
+                            f"{title}: numeric "
+                            "render_fib must "
+                            "use Decimal."
                         )
 
                     response_label = (
@@ -877,85 +1566,150 @@ def validate_qti_package(
                         )
                     )
 
-                    if response_label is None:
-                        errors.append(
-                            f"{title}: numeric response "
-                            "label is missing."
-                        )
-
-                    # Canvas-style margin.
-                    varequal = item.find(
-                        ".//qti:varequal"
-                        "[@margintype='absolute']",
-                        QTI_NS,
-                    )
-
-                    if varequal is None:
-                        errors.append(
-                            f"{title}: Canvas absolute "
-                            "numeric margin is missing."
-                        )
-
-                    else:
-
-                        margin = (
-                            varequal.attrib.get(
-                                "margin"
-                            )
-                        )
-
-                        if margin is None:
-                            errors.append(
-                                f"{title}: numeric margin "
-                                "value is missing."
-                            )
-
-                    low = item.find(
-                        ".//qti:vargte",
-                        QTI_NS,
-                    )
-
-                    high = item.find(
-                        ".//qti:varlte",
-                        QTI_NS,
-                    )
-
                     if (
-                        low is None
-                        or high is None
+                        response_label
+                        is None
                     ):
+
                         errors.append(
-                            f"{title}: numeric low/high "
-                            "range is incomplete."
+                            f"{title}: numeric "
+                            "response label "
+                            "is missing."
                         )
+            # =============================================
+            # MEDIA REFERENCES
+            # =============================================
+
+            assessment_text = (
+                package.read(
+                    assessment_relative
+                ).decode(
+                    "utf-8",
+                    errors="replace",
+                )
+            )
+
+            media_references = (
+                canvas_media_references(
+                    assessment_text
+                )
+            )
+
+            for reference in sorted(
+                media_references
+            ):
+
+                if (
+                    reference
+                    not in name_set
+                ):
+
+                    errors.append(
+                        "Assessment references "
+                        "missing media: "
+                        f"{reference}"
+                    )
+
+                if (
+                    reference
+                    not in manifest_files
+                ):
+
+                    errors.append(
+                        "Assessment media is "
+                        "not declared in manifest: "
+                        f"{reference}"
+                    )
+
+            if media_references:
+
+                results.append(
+                    f"Checked "
+                    f"{len(media_references)} "
+                    "media reference(s)"
+                )
+
+            # =============================================
+            # UNUSED MEDIA
+            # =============================================
+
+            packaged_media = {
+                name
+                for name in names
+                if (
+                    name.startswith(
+                        "Uploaded Media/"
+                    )
+                    and not name.endswith(
+                        "/"
+                    )
+                )
+            }
+
+            unused_media = (
+                packaged_media
+                - media_references
+            )
+
+            if unused_media:
+
+                warnings.append(
+                    "Package contains unused "
+                    "media: "
+                    + ", ".join(
+                        sorted(
+                            unused_media
+                        )
+                    )
+                )
 
             # =============================================
             # POINT TOTAL
             # =============================================
 
             if (
-                meta_points is not None
+                meta_points
+                is not None
                 and abs(
                     total_points
                     - meta_points
                 )
                 > 0.0001
             ):
+
                 errors.append(
-                    "Question points total "
-                    f"({total_points:g}) does not match "
+                    "Graded question points "
+                    f"total ({total_points:g}) "
+                    "does not match "
                     "assessment_meta.xml "
                     f"({meta_points:g})."
                 )
+
             else:
+
                 results.append(
-                    "Question points match "
-                    "assessment metadata"
+                    "Graded question points "
+                    "match assessment metadata"
                 )
 
+            # =============================================
+            # SUMMARY
+            # =============================================
+
             results.append(
-                f"Checked {numeric_count} "
+                f"Checked "
+                f"{numeric_count} "
                 "numeric question(s)"
             )
 
-    return results, errors, warnings
+            results.append(
+                f"Checked "
+                f"{attached_count} "
+                "stimulus relationship(s)"
+            )
+
+    return (
+        results,
+        errors,
+        warnings,
+    )

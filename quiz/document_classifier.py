@@ -1,0 +1,487 @@
+import re
+
+from quiz.document_model import (
+    DocumentItem,
+)
+
+
+INSTRUCTION_HINTS = re.compile(
+    r"^(purpose|instructions?|overview|"
+    r"learning objectives?|objectives?|"
+    r"before you begin|introduction)\b",
+    re.IGNORECASE,
+)
+
+
+QUESTION_REFERENCE = re.compile(
+    r"\bQuestions?\s+\d+",
+    re.IGNORECASE,
+)
+
+
+DEPENDENCY_HINTS = re.compile(
+    r"\b("
+    r"use|using|refer to|based on|"
+    r"shown|diagram|figure|image|table|"
+    r"chart|graph|data|passage|scenario|"
+    r"equation|formula|map"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+RICH_KINDS = {
+    "image",
+    "table",
+    "math",
+}
+
+
+def _block_text(block):
+    return str(
+        block.text
+        or ""
+    ).strip()
+
+
+def _item_text(item):
+    parts = []
+
+    for block in item.content:
+        text = _block_text(
+            block
+        )
+
+        if text:
+            parts.append(
+                text
+            )
+
+    return "\n".join(
+        parts
+    )
+
+
+def _contains_rich_content(item):
+    return any(
+        block.kind in RICH_KINDS
+        for block in item.content
+    )
+
+
+def _first_rich_index(item):
+    for index, block in enumerate(
+        item.content
+    ):
+        if block.kind in RICH_KINDS:
+            return index
+
+    return None
+
+
+def _explicit_question_reference(item):
+    return bool(
+        QUESTION_REFERENCE.search(
+            _item_text(item)
+        )
+    )
+
+
+def _dependency_language(item):
+    return bool(
+        DEPENDENCY_HINTS.search(
+            _item_text(item)
+        )
+    )
+
+
+def _looks_like_instructions(blocks):
+    """
+    Determine whether leading content looks like
+    quiz-level instructions rather than stimulus content.
+    """
+
+    for block in blocks:
+
+        text = _block_text(
+            block
+        )
+
+        if not text:
+            continue
+
+        if INSTRUCTION_HINTS.search(
+            text
+        ):
+            return True
+
+        # Stop after first meaningful block.
+        return False
+
+    return False
+
+
+def _split_leading_instructions(item):
+    """
+    Split introductory material away from the first
+    stimulus when there is a strong structural boundary.
+
+    Example:
+
+        Purpose: ...
+        Student context
+        Use the diagram...
+        IMAGE
+        Figure caption
+
+    becomes:
+
+        instructions:
+            Purpose: ...
+
+        stimulus:
+            Student context
+            Use the diagram...
+            IMAGE
+            Figure caption
+    """
+
+    if item.type != "stimulus":
+        return None, item
+
+    rich_index = _first_rich_index(
+        item
+    )
+
+    if (
+        rich_index is None
+        or rich_index <= 0
+    ):
+        return None, item
+
+    before_rich = list(
+        item.content[
+            :rich_index
+        ]
+    )
+
+    if not _looks_like_instructions(
+        before_rich
+    ):
+        return None, item
+
+    # Find a heading after the initial instructional
+    # material. This is a strong section boundary.
+
+    split_index = None
+
+    for index in range(
+        1,
+        rich_index,
+    ):
+
+        block = item.content[
+            index
+        ]
+
+        if block.kind == "heading":
+            split_index = index
+            break
+
+    if split_index is None:
+        return None, item
+
+    instructions = (
+        item.content[
+            :split_index
+        ]
+    )
+
+    stimulus_content = (
+        item.content[
+            split_index:
+        ]
+    )
+
+    if not instructions:
+        return None, item
+
+    if not stimulus_content:
+        return None, item
+
+    instruction_item = DocumentItem(
+        id=(
+            item.id
+            + "_instructions"
+        ),
+        type="text_block",
+        title="Instructions",
+        content=list(
+            instructions
+        ),
+        metadata={
+            "classification": (
+                "instructions"
+            ),
+            "confidence": "high",
+            "source": (
+                "semantic_classifier"
+            ),
+        },
+    )
+
+    item.content = list(
+        stimulus_content
+    )
+
+    item.metadata[
+        "classification"
+    ] = "stimulus"
+
+    return (
+        instruction_item,
+        item,
+    )
+
+
+def _classify_text_block(item):
+    """
+    Classify an existing text block without deleting
+    or attaching content speculatively.
+    """
+
+    text = _item_text(
+        item
+    )
+
+    if _looks_like_instructions(
+        item.content
+    ):
+
+        item.metadata[
+            "classification"
+        ] = "instructions"
+
+        item.metadata[
+            "confidence"
+        ] = "high"
+
+        return item
+
+    item.metadata[
+        "classification"
+    ] = "text_block"
+
+    if _contains_rich_content(
+        item
+    ):
+
+        item.metadata[
+            "requires_review"
+        ] = True
+
+        item.metadata[
+            "confidence"
+        ] = "medium"
+
+        item.metadata[
+            "review_reason"
+        ] = (
+            "Rich content is not associated "
+            "with a question stimulus."
+        )
+
+    else:
+
+        item.metadata[
+            "confidence"
+        ] = "high"
+
+    return item
+
+
+def _classify_stimulus(item):
+    """
+    Record why something is considered a stimulus.
+    """
+
+    score = 0
+    reasons = []
+
+    if item.child_question_ids:
+        score += 4
+
+        reasons.append(
+            "has child questions"
+        )
+
+    if _contains_rich_content(
+        item
+    ):
+        score += 2
+
+        reasons.append(
+            "contains rich content"
+        )
+
+    if _explicit_question_reference(
+        item
+    ):
+        score += 2
+
+        reasons.append(
+            "explicitly references questions"
+        )
+
+    if _dependency_language(
+        item
+    ):
+        score += 1
+
+        reasons.append(
+            "contains dependency language"
+        )
+
+    if score >= 5:
+        confidence = "high"
+
+    elif score >= 3:
+        confidence = "medium"
+
+    else:
+        confidence = "low"
+
+    item.metadata[
+        "classification"
+    ] = "stimulus"
+
+    item.metadata[
+        "classification_score"
+    ] = score
+
+    item.metadata[
+        "classification_reasons"
+    ] = reasons
+
+    item.metadata[
+        "confidence"
+    ] = confidence
+
+    if confidence == "low":
+
+        item.metadata[
+            "requires_review"
+        ] = True
+
+        item.metadata[
+            "review_reason"
+        ] = (
+            "Stimulus relationship has "
+            "low classification confidence."
+        )
+
+    return item
+
+
+def classify_rich_document(
+    document,
+):
+    """
+    Semantic classification pass.
+
+    Does not parse Word and does not generate QTI.
+
+    Responsibilities:
+
+    - separate obvious quiz instructions
+    - preserve ordinary text blocks
+    - score stimulus confidence
+    - flag ambiguous rich content
+    - preserve original document order
+    """
+
+    classified_items = []
+
+    for item in document.items:
+
+        # ---------------------------------------------
+        # QUESTION
+        # ---------------------------------------------
+
+        if item.type == "question":
+
+            item.metadata[
+                "classification"
+            ] = "question"
+
+            item.metadata[
+                "confidence"
+            ] = "high"
+
+            classified_items.append(
+                item
+            )
+
+            continue
+
+        # ---------------------------------------------
+        # TEXT BLOCK
+        # ---------------------------------------------
+
+        if item.type == "text_block":
+
+            classified_items.append(
+                _classify_text_block(
+                    item
+                )
+            )
+
+            continue
+
+        # ---------------------------------------------
+        # STIMULUS
+        # ---------------------------------------------
+
+        if item.type == "stimulus":
+
+            (
+                instruction_item,
+                stimulus_item,
+            ) = _split_leading_instructions(
+                item
+            )
+
+            if instruction_item:
+
+                classified_items.append(
+                    instruction_item
+                )
+
+            classified_items.append(
+                _classify_stimulus(
+                    stimulus_item
+                )
+            )
+
+            continue
+
+        # Unknown item types are preserved rather than
+        # silently discarded.
+
+        item.metadata[
+            "requires_review"
+        ] = True
+
+        item.metadata[
+            "classification"
+        ] = "unknown"
+
+        classified_items.append(
+            item
+        )
+
+    document.items = (
+        classified_items
+    )
+
+    return document

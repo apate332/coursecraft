@@ -2,6 +2,25 @@ import hashlib
 import html
 import uuid
 
+from qti.rich_content import (
+    render_content_blocks,
+)
+
+from quiz.question_types import (
+    MULTIPLE_CHOICE,
+    MULTIPLE_ANSWER,
+    NUMERIC,
+    TRUE_FALSE,
+    ESSAY,
+    FILL_IN_BLANK,
+    FILE_UPLOAD,
+    MATCHING,
+    ORDERING,
+    CATEGORIZATION,
+    CANVAS_QTI_TYPES,
+    normalize_question_type,
+)
+
 from qti.math_renderer import (
     render_prompt,
     render_choice,
@@ -25,13 +44,12 @@ QTI_NAMESPACE = (
     'http://www.imsglobal.org/xsd/ims_qtiasiv1p2p1.xsd"'
 )
 
+# Backward-compatible local alias.
+#
+# The authoritative Canvas mapping now lives in
+# quiz.question_types.
 
-CANVAS_TYPES = {
-    "multiple_choice": "multiple_choice_question",
-    "multiple_answer": "multiple_answers_question",
-    "numeric": "numerical_question",
-}
-
+CANVAS_TYPES = CANVAS_QTI_TYPES
 
 # =========================================================
 # BASIC HELPERS
@@ -589,12 +607,12 @@ def numeric_question_xml(
 
         condition = f"""<or>
   <varequal
-      respident="response1"
-      margintype="absolute"
-      margin="{clean_number(rule["margin"])}">{clean_number(rule["exact"])}</varequal>
+      respident="response1">{clean_number(rule["exact"])}</varequal>
   <and>
-    <vargte respident="response1">{clean_number(rule["low"])}</vargte>
-    <varlte respident="response1">{clean_number(rule["high"])}</varlte>
+    <vargte
+        respident="response1">{clean_number(rule["low"])}</vargte>
+    <varlte
+        respident="response1">{clean_number(rule["high"])}</varlte>
   </and>
 </or>"""
 
@@ -620,7 +638,527 @@ def numeric_question_xml(
         processing,
         "1",
     )
+# =========================================================
+# TRUE / FALSE
+# =========================================================
 
+def true_false_question_xml(
+    question,
+    item_ident,
+    answer_base,
+):
+    choices = (
+        question.get(
+            "choices"
+        )
+        or []
+    )
+
+    # -----------------------------------------------------
+    # NORMALIZE TRUE/FALSE CHOICES
+    # -----------------------------------------------------
+
+    if not choices:
+        raise ValueError(
+            f"Question "
+            f"{question.get('number')} "
+            "is True/False but has no "
+            "answer choices."
+        )
+
+    true_choice = None
+    false_choice = None
+
+    for choice in choices:
+
+        text = str(
+            choice.get(
+                "text",
+                "",
+            )
+        ).strip().lower()
+
+        if text == "true":
+            true_choice = choice
+
+        elif text == "false":
+            false_choice = choice
+
+    if (
+        true_choice is None
+        or false_choice is None
+    ):
+        raise ValueError(
+            f"Question "
+            f"{question.get('number')} "
+            "must contain True and False "
+            "answer choices."
+        )
+
+    correct_count = sum(
+        bool(
+            choice.get(
+                "correct"
+            )
+        )
+        for choice in [
+            true_choice,
+            false_choice,
+        ]
+    )
+
+    if correct_count != 1:
+        raise ValueError(
+            f"Question "
+            f"{question.get('number')} "
+            "must have exactly one correct "
+            "True/False answer."
+        )
+
+    # -----------------------------------------------------
+    # ANSWER IDS
+    # -----------------------------------------------------
+
+    true_id = str(
+        answer_base
+        + 1
+    )
+
+    false_id = str(
+        answer_base
+        + 2
+    )
+
+    true_html = (
+        render_choice(
+            true_choice,
+            question,
+        )
+    )
+
+    false_html = (
+        render_choice(
+            false_choice,
+            question,
+        )
+    )
+
+    presentation = f"""<response_lid
+    ident="response1"
+    rcardinality="Single">
+  <render_choice>
+    <response_label ident="{true_id}">
+      <material>
+        <mattext texttype="text/html"><![CDATA[{true_html}]]></mattext>
+      </material>
+    </response_label>
+    <response_label ident="{false_id}">
+      <material>
+        <mattext texttype="text/html"><![CDATA[{false_html}]]></mattext>
+      </material>
+    </response_label>
+  </render_choice>
+</response_lid>"""
+
+    correct_id = (
+        true_id
+        if true_choice.get(
+            "correct"
+        )
+        else false_id
+    )
+
+    processing = resprocessing(
+        [
+            score_condition(
+                f"""<varequal
+    respident="response1">{correct_id}</varequal>"""
+            )
+        ]
+    )
+
+    answer_ids = (
+        f"{true_id},{false_id}"
+    )
+
+    return (
+        presentation,
+        processing,
+        answer_ids,
+    )
+
+
+# =========================================================
+# ESSAY
+# =========================================================
+
+def essay_question_xml(
+    question,
+):
+    """
+    Canvas Essay question.
+
+    Essay questions are manually graded, so there is no
+    correct-answer scoring condition.
+    """
+
+    presentation = """<response_str
+    ident="response1"
+    rcardinality="Single">
+  <render_fib
+      fibtype="String"
+      rows="8"
+      columns="80">
+    <response_label ident="answer1"/>
+  </render_fib>
+</response_str>"""
+
+    processing = resprocessing(
+        []
+    )
+
+    return (
+        presentation,
+        processing,
+        "",
+    )
+
+
+# =========================================================
+# FILL IN THE BLANK / SHORT ANSWER
+# =========================================================
+
+def fill_in_blank_question_xml(
+    question,
+    answer_base,
+):
+    """
+    Canvas short-answer question.
+
+    CourseCraft's fill_in_blank model may contain:
+
+        accepted_answers = [
+            "answer one",
+            "answer two",
+        ]
+
+    If accepted_answers is unavailable, a source answer
+    value may also be used when present.
+    """
+
+    accepted_answers = list(
+        question.get(
+            "accepted_answers"
+        )
+        or []
+    )
+
+    if not accepted_answers:
+
+        raw_answer = (
+            question.get(
+                "answer"
+            )
+            or question.get(
+                "correct_answer"
+            )
+        )
+
+        if raw_answer is not None:
+
+            if isinstance(
+                raw_answer,
+                list,
+            ):
+                accepted_answers.extend(
+                    str(value).strip()
+                    for value in raw_answer
+                    if str(value).strip()
+                )
+
+            else:
+                value = str(
+                    raw_answer
+                ).strip()
+
+                if value:
+                    accepted_answers.append(
+                        value
+                    )
+
+    if not accepted_answers:
+        raise ValueError(
+            f"Question "
+            f"{question.get('number')} "
+            "is Fill in the Blank but "
+            "has no accepted answer."
+        )
+
+    response_ident = (
+        "response1"
+    )
+
+    presentation = f"""<response_str
+    ident="{response_ident}"
+    rcardinality="Single">
+  <render_fib
+      fibtype="String"
+      rows="1"
+      columns="40">
+    <response_label ident="answer1"/>
+  </render_fib>
+</response_str>"""
+
+    conditions = []
+
+    for answer in accepted_answers:
+
+        conditions.append(
+            score_condition(
+                f"""<varequal
+    respident="{response_ident}"
+    case="No">{xml_escape(answer)}</varequal>"""
+            )
+        )
+
+    processing = resprocessing(
+        conditions
+    )
+
+    answer_ids = ",".join(
+        str(
+            answer_base
+            + index
+            + 1
+        )
+        for index, _
+        in enumerate(
+            accepted_answers
+        )
+    )
+
+    return (
+        presentation,
+        processing,
+        answer_ids,
+    )
+
+
+# =========================================================
+# FILE UPLOAD
+# =========================================================
+
+def file_upload_question_xml(
+    question,
+):
+    """
+    Build the response body for a CourseCraft File Upload
+    question.
+
+    File Upload questions are manually graded and therefore
+    do not contain automatic response-processing rules.
+
+    Canvas-specific metadata is supplied by
+    generate_item_xml().
+    """
+
+    # QTI 1.2 does not need a scored answer interaction for
+    # a manually graded upload question. Canvas uses the
+    # question_type metadata to determine the interaction.
+
+    presentation = ""
+
+    processing = resprocessing(
+        []
+    )
+
+    return (
+        presentation,
+        processing,
+        "",
+    )
+
+# =========================================================
+# MATCHING
+# =========================================================
+
+def matching_question_xml(
+    question,
+    answer_base,
+):
+    pairs = (
+        question.get(
+            "matching_pairs"
+        )
+        or []
+    )
+
+    if not pairs:
+        raise ValueError(
+            f"Question "
+            f"{question.get('number')} "
+            "is Matching but has no "
+            "matching pairs."
+        )
+
+    left_parts = []
+    conditions = []
+    answer_ids = []
+
+    right_values = []
+
+    for pair in pairs:
+
+        right = str(
+            pair.get(
+                "right",
+                "",
+            )
+            or ""
+        ).strip()
+
+        if (
+            right
+            and right
+            not in right_values
+        ):
+            right_values.append(
+                right
+            )
+
+    right_ids = {
+        value: str(
+            answer_base
+            + index
+            + 1
+        )
+        for index, value
+        in enumerate(
+            right_values
+        )
+    }
+
+    for pair_index, pair in enumerate(
+        pairs,
+        start=1,
+    ):
+
+        left = str(
+            pair.get(
+                "left",
+                "",
+            )
+            or ""
+        ).strip()
+
+        right = str(
+            pair.get(
+                "right",
+                "",
+            )
+            or ""
+        ).strip()
+
+        if (
+            not left
+            or not right
+        ):
+            raise ValueError(
+                f"Question "
+                f"{question.get('number')} "
+                f"contains incomplete matching "
+                f"pair {pair_index}."
+            )
+
+        response_ident = (
+            f"response_{pair_index}"
+        )
+
+        labels = []
+
+        for value in right_values:
+
+            answer_id = (
+                right_ids[
+                    value
+                ]
+            )
+
+            labels.append(
+                f"""<response_label ident="{answer_id}">
+  <material>
+    <mattext texttype="text/html"><![CDATA[{xml_escape(value)}]]></mattext>
+  </material>
+</response_label>"""
+            )
+
+        left_parts.append(
+            f"""<response_lid
+    ident="{response_ident}"
+    rcardinality="Single">
+  <material>
+    <mattext texttype="text/html"><![CDATA[{xml_escape(left)}]]></mattext>
+  </material>
+  <render_choice>
+    {"".join(labels)}
+  </render_choice>
+</response_lid>"""
+        )
+
+        correct_id = (
+            right_ids[
+                right
+            ]
+        )
+
+        conditions.append(
+            (
+                '<varequal '
+                f'respident="{response_ident}">'
+                f"{correct_id}"
+                "</varequal>"
+            )
+        )
+
+        answer_ids.append(
+            correct_id
+        )
+
+    if len(
+        conditions
+    ) == 1:
+
+        condition = (
+            conditions[0]
+        )
+
+    else:
+
+        condition = (
+            "<and>\n"
+            + "\n".join(
+                conditions
+            )
+            + "\n</and>"
+        )
+
+    processing = resprocessing(
+        [
+            score_condition(
+                condition
+            )
+        ]
+    )
+
+    return (
+        "\n".join(
+            left_parts
+        ),
+        processing,
+        ",".join(
+            answer_ids
+        ),
+    )
 
 # =========================================================
 # STIMULUS HELPERS
@@ -689,98 +1227,128 @@ def generate_stimulus_xml(
     media_registry=None,
 ):
     """
-    Generate shared rich content.
+    Generate a zero-point Canvas shared-content item.
 
-    A stimulus may contain:
+    Supports both:
 
-    - long text
-    - headings
-    - captions
-    - any number of images
-    - HTML tables
-    - mixed text + images + tables
-
-    Every local image reference is rewritten through
-    MediaRegistry into:
-
-        $IMS-CC-FILEBASE$/Uploaded Media/...
+        V3 canonical DocumentItem stimuli
+        legacy stimulus dictionaries
     """
 
-    stimulus_id = (
-        stimulus.get(
-            "id"
-        )
-    )
+    # =====================================================
+    # CANONICAL DOCUMENT ITEM
+    # =====================================================
 
-    if not stimulus_id:
-        raise ValueError(
-            "Stimulus is missing "
-            "an ID."
-        )
-
-    item_ident = (
-        stimulus_ident(
-            quiz_ident,
-            stimulus_id,
-        )
-    )
-
-    content = str(
-        stimulus.get(
-            "content",
-            "",
-        )
-        or ""
-    )
-
-    # -----------------------------------------------------
-    # REGISTER + REWRITE EVERY IMAGE
-    # -----------------------------------------------------
-
-    if (
-        media_registry
-        is not None
+    if hasattr(
+        stimulus,
+        "id",
     ):
 
-        # Explicit references make sure assets are
-        # registered even if their HTML is unusual.
+        stimulus_id = (
+            stimulus.id
+        )
 
-        for image_ref in (
-            stimulus.get(
-                "assets",
-                [],
+        title = (
+            stimulus.title
+            or (
+                "Shared Content "
+                + str(
+                    stimulus_id
+                )
             )
-        ):
-            media_registry.use_reference(
-                image_ref
-            )
-
-        # Rewrite every ordinary local <img src="...">
-        # appearing anywhere inside stimulus HTML.
+        )
 
         content = (
-            rewrite_local_images(
-                content,
-                media_registry,
+            render_content_blocks(
+                stimulus.content,
+                media_registry=(
+                    media_registry
+                ),
             )
+        )
+
+    # =====================================================
+    # LEGACY DICTIONARY
+    # =====================================================
+
+    else:
+
+        stimulus_id = (
+            stimulus.get(
+                "id"
+            )
+        )
+
+        title = (
+            stimulus.get(
+                "title"
+            )
+            or (
+                "Shared Content "
+                + str(
+                    stimulus_id
+                )
+            )
+        )
+
+        content = str(
+            stimulus.get(
+                "content",
+                "",
+            )
+            or ""
+        )
+
+        if (
+            media_registry
+            is not None
+        ):
+
+            for image_ref in (
+                stimulus.get(
+                    "assets",
+                    [],
+                )
+                or []
+            ):
+
+                media_registry.use_reference(
+                    image_ref
+                )
+
+            content = (
+                rewrite_local_images(
+                    content,
+                    media_registry,
+                )
+            )
+
+    # =====================================================
+    # VALIDATION
+    # =====================================================
+
+    if not stimulus_id:
+
+        raise ValueError(
+            "Stimulus is missing an ID."
         )
 
     if not content.strip():
+
         raise ValueError(
             f"Stimulus "
             f"{stimulus_id} "
             "has no content."
         )
 
-    title = (
-        stimulus.get(
-            "title"
-        )
-        or (
-            "Shared Content "
-            + str(
-                stimulus_id
-            )
+    # =====================================================
+    # IDENTIFIERS
+    # =====================================================
+
+    item_ident = (
+        stimulus_ident(
+            quiz_ident,
+            stimulus_id,
         )
     )
 
@@ -791,19 +1359,30 @@ def generate_stimulus_xml(
         )
     )
 
+    # =====================================================
+    # METADATA
+    # =====================================================
+
     fields = [
         meta_field(
             "question_type",
             "text_only_question",
         ),
+
         meta_field(
             "points_possible",
             "0",
         ),
+
         meta_field(
             "assessment_question_identifierref",
             assessment_question_identifier,
         ),
+
+        meta_field(
+            "passage",
+            "false",
+     ),
     ]
 
     metadata = (
@@ -815,6 +1394,10 @@ def generate_stimulus_xml(
         + "\n</qtimetadata>\n"
         "</itemmetadata>"
     )
+
+    # =====================================================
+    # PRESENTATION
+    # =====================================================
 
     presentation = (
         f"""<presentation>
@@ -831,6 +1414,183 @@ def generate_stimulus_xml(
 {presentation}
 </item>"""
 
+def generate_text_block_xml(
+    text_block,
+    quiz_ident,
+    media_registry=None,
+):
+    """
+    Generate a zero-point Canvas rich-content item.
+
+    Supports canonical V3 DocumentItem objects while
+    retaining dictionary compatibility for older callers.
+    """
+
+    # =====================================================
+    # CANONICAL DOCUMENT ITEM
+    # =====================================================
+
+    if hasattr(
+        text_block,
+        "id",
+    ):
+
+        block_id = (
+            text_block.id
+        )
+
+        title = (
+            text_block.title
+            or "Instructional Content"
+        )
+
+        content = (
+            render_content_blocks(
+                text_block.content,
+                media_registry=(
+                    media_registry
+                ),
+            )
+        )
+
+    # =====================================================
+    # LEGACY DICTIONARY
+    # =====================================================
+
+    else:
+
+        block_id = (
+            text_block.get(
+                "id"
+            )
+        )
+
+        title = (
+            text_block.get(
+                "title"
+            )
+            or "Instructional Content"
+        )
+
+        content = str(
+            text_block.get(
+                "content",
+                "",
+            )
+            or ""
+        )
+
+        if media_registry is not None:
+
+            for image_ref in (
+                text_block.get(
+                    "assets",
+                    [],
+                )
+                or []
+            ):
+
+                media_registry.use_reference(
+                    image_ref
+                )
+
+            content = (
+                rewrite_local_images(
+                    content,
+                    media_registry,
+                )
+            )
+
+    # =====================================================
+    # VALIDATION
+    # =====================================================
+
+    if not block_id:
+
+        raise ValueError(
+            "Text block is missing an ID."
+        )
+
+    if not content.strip():
+
+        raise ValueError(
+            f"Text block "
+            f"{block_id} "
+            "has no content."
+        )
+
+    # =====================================================
+    # IDENTIFIERS
+    # =====================================================
+
+    item_ident = (
+        hash_ident(
+            f"{quiz_ident}:"
+            f"text_block:"
+            f"{block_id}"
+        )
+    )
+
+    assessment_question_identifier = (
+        hash_ident(
+            f"{item_ident}:content"
+        )
+    )
+
+    # =====================================================
+    # METADATA
+    # =====================================================
+
+    fields = [
+        meta_field(
+            "question_type",
+            "text_only_question",
+        ),
+
+        meta_field(
+            "points_possible",
+            "0",
+        ),
+
+        meta_field(
+            "assessment_question_identifierref",
+            assessment_question_identifier,
+        ),
+
+        meta_field(
+            "passage",
+            "true",
+        ),
+    ]
+
+    metadata = (
+        "<itemmetadata>\n"
+        "<qtimetadata>\n"
+        + "\n".join(
+            fields
+        )
+        + "\n</qtimetadata>\n"
+        "</itemmetadata>"
+    )
+
+    # =====================================================
+    # PRESENTATION
+    # =====================================================
+
+    presentation = (
+        f"""<presentation>
+  <material>
+    <mattext texttype="text/html"><![CDATA[{content}]]></mattext>
+  </material>
+</presentation>"""
+    )
+
+    return f"""<item
+    ident="{item_ident}"
+    title="{xml_escape(title)}">
+{metadata}
+{presentation}
+</item>"""
 
 # =========================================================
 # CANVAS GRADED ITEM
@@ -864,20 +1624,26 @@ def generate_item_xml(
         )
 
     question_type = (
-        question.get(
-            "type"
+        normalize_question_type(
+            question.get(
+                "type"
+            )
         )
     )
 
-    if (
-        question_type
-        not in CANVAS_TYPES
-    ):
+    if question_type is None:
+
         raise ValueError(
-            "Unsupported "
+            f"Question "
+            f"{question.get('number')} "
+            "has an unrecognized "
             "question type: "
-            f"{question_type}"
+            f"{question.get('type')}"
         )
+
+    question[
+        "type"
+    ] = question_type
 
     question_number = (
         question.get(
@@ -914,8 +1680,8 @@ def generate_item_xml(
     # -----------------------------------------------------
 
     if question_type in {
-        "multiple_choice",
-        "multiple_answer",
+        MULTIPLE_CHOICE,
+        MULTIPLE_ANSWER,
     }:
 
         (
@@ -930,7 +1696,7 @@ def generate_item_xml(
 
     elif (
         question_type
-        == "numeric"
+        == NUMERIC
     ):
 
         (
@@ -941,23 +1707,125 @@ def generate_item_xml(
             question
         )
 
-    else:
+    elif (
+        question_type
+        == TRUE_FALSE
+    ):
+
+        (
+            presentation_extra,
+            processing,
+            answer_ids,
+        ) = true_false_question_xml(
+            question,
+            item_ident,
+            answer_base,
+        )
+
+    elif (
+        question_type
+        == ESSAY
+    ):
+
+        (
+            presentation_extra,
+            processing,
+            answer_ids,
+        ) = essay_question_xml(
+            question
+        )
+
+    elif (
+        question_type
+        == FILL_IN_BLANK
+    ):
+
+        (
+            presentation_extra,
+            processing,
+            answer_ids,
+        ) = fill_in_blank_question_xml(
+            question,
+            answer_base,
+        )
+
+    elif (
+        question_type
+        == FILE_UPLOAD
+    ):
+
+        (
+            presentation_extra,
+            processing,
+            answer_ids,
+        ) = file_upload_question_xml(
+            question
+        )
+
+    elif (
+        question_type
+        == MATCHING
+    ):
+
+        (
+            presentation_extra,
+            processing,
+            answer_ids,
+        ) = matching_question_xml(
+            question,
+            answer_base,
+        )
+
+    elif question_type in {
+        ORDERING,
+        CATEGORIZATION,
+    }:
+
         raise ValueError(
-            "Unsupported "
-            "question type: "
-            f"{question_type}"
+            f"Question "
+            f"{question.get('number')} "
+            f"is recognized as "
+            f"{question_type}, but its "
+            "Canvas QTI serializer has "
+            "not been implemented yet."
+        )
+
+    else:
+
+        raise ValueError(
+            f"Question "
+            f"{question.get('number')} "
+            "cannot be exported because "
+            f"its type is {question_type}."
         )
 
     # -----------------------------------------------------
     # METADATA
     # -----------------------------------------------------
+    canvas_question_type = (
+        CANVAS_TYPES.get(
+            question_type
+        )
+    )
 
+    if not canvas_question_type:
+
+        raise ValueError(
+            f"Question "
+            f"{question_number} "
+            f"is recognized as "
+            f"{question_type}, but no "
+            "verified Canvas QTI mapping "
+            "is configured for that type."
+        )
+    
     fields = [
+
         meta_field(
             "question_type",
-            CANVAS_TYPES[
+            CANVAS_TYPES.get(
                 question_type
-            ],
+            ),
         ),
         meta_field(
             "points_possible",
@@ -966,10 +1834,6 @@ def generate_item_xml(
                     question
                 )
             ),
-        ),
-        meta_field(
-            "original_answer_ids",
-            answer_ids,
         ),
         meta_field(
             "assessment_question_identifierref",
@@ -981,6 +1845,14 @@ def generate_item_xml(
         ),
     ]
 
+    if answer_ids:
+
+        fields.append(
+            meta_field(
+                "original_answer_ids",
+                answer_ids,
+            )
+        )
     # -----------------------------------------------------
     # PARENT STIMULUS
     # -----------------------------------------------------
@@ -1146,24 +2018,23 @@ def generate_assessment_xml(
     settings=None,
     stimuli=None,
     media_registry=None,
+    ordered_items=None,
 ):
     """
     Build complete Canvas QTI.
 
-    Rich ordering:
+    When ordered_items is supplied, preserve the canonical
+    RichQuizDocument source order exactly:
 
+        text block
         stimulus
-            child question
-            child question
+        question
+        question
+        text block
+        ...
 
-        stimulus
-            child question
-            child question
-
-        standalone question
-
-    This keeps shared instructional content close to the
-    questions that depend on it.
+    When ordered_items is not supplied, retain the legacy
+    question + stimulus export behavior.
     """
 
     if quiz_ident is None:
@@ -1218,24 +2089,54 @@ def generate_assessment_xml(
     # STIMULUS LOOKUPS
     # -----------------------------------------------------
 
-    stimulus_idents = (
-        stimulus_lookup(
-            stimuli,
-            quiz_ident,
+    if ordered_items is not None:
+
+        canonical_stimuli = [
+            item
+            for item in ordered_items
+            if getattr(
+                item,
+                "type",
+                None,
+            )
+            == "stimulus"
+        ]
+
+        stimulus_idents = {
+            item.id: stimulus_ident(
+                quiz_ident,
+                item.id,
+            )
+            for item in canonical_stimuli
+            if item.id
+        }
+
+        stimuli_by_id = {
+            item.id: item
+            for item in canonical_stimuli
+            if item.id
+        }
+
+    else:
+
+        stimulus_idents = (
+            stimulus_lookup(
+                stimuli,
+                quiz_ident,
+            )
         )
-    )
 
-    stimuli_by_id = {
-        stimulus["id"]:
-        stimulus
+        stimuli_by_id = {
+            stimulus["id"]:
+            stimulus
 
-        for stimulus
-        in stimuli
+            for stimulus
+            in stimuli
 
-        if stimulus.get(
-            "id"
-        )
-    }
+            if stimulus.get(
+                "id"
+            )
+        }
 
     # -----------------------------------------------------
     # ORDERED ITEMS
@@ -1243,44 +2144,196 @@ def generate_assessment_xml(
 
     items = []
 
-    emitted_stimuli = (
-        set()
-    )
+    # =====================================================
+    # CANONICAL V3 ORDERED DOCUMENT
+    # =====================================================
 
-    for index, question in enumerate(
-        questions
-    ):
+    if ordered_items is not None:
 
-        parent_id = (
-            question.get(
-                "parent_stimulus"
+        question_index = 0
+
+        for document_item in ordered_items:
+
+            item_type = getattr(
+                document_item,
+                "type",
+                None,
             )
-        )
 
-        # -------------------------------------------------
-        # EMIT PARENT BEFORE FIRST CHILD
-        # -------------------------------------------------
+            # ---------------------------------------------
+            # ORDINARY INSTRUCTIONAL CONTENT
+            # ---------------------------------------------
 
-        if (
-            parent_id
-            and parent_id
-            not in emitted_stimuli
+            if item_type == "text_block":
+
+                items.append(
+                    generate_text_block_xml(
+                        document_item,
+                        quiz_ident,
+                        media_registry=(
+                            media_registry
+                        ),
+                    )
+                )
+
+                continue
+
+            # ---------------------------------------------
+            # SHARED QUESTION CONTENT
+            # ---------------------------------------------
+
+            if item_type == "stimulus":
+
+                items.append(
+                    generate_stimulus_xml(
+                        document_item,
+                        quiz_ident,
+                        media_registry=(
+                            media_registry
+                        ),
+                    )
+                )
+
+                continue
+
+            # ---------------------------------------------
+            # GRADED QUESTION
+            # ---------------------------------------------
+
+            if item_type == "question":
+
+                question = (
+                    document_item.question
+                )
+
+                if not question:
+
+                    raise ValueError(
+                        f"Document item "
+                        f"{document_item.id} "
+                        "has no question data."
+                    )
+
+                items.append(
+                    generate_item_xml(
+                        question,
+                        quiz_ident,
+                        question_index,
+                        stimulus_idents=(
+                            stimulus_idents
+                        ),
+                    )
+                )
+
+                question_index += 1
+
+                continue
+
+            # ---------------------------------------------
+            # UNKNOWN DOCUMENT ITEM
+            # ---------------------------------------------
+
+            raise ValueError(
+                "Unsupported canonical document "
+                "item type: "
+                + str(
+                    item_type
+                )
+            )
+
+    # =====================================================
+    # LEGACY QUESTION + STIMULUS PATH
+    # =====================================================
+
+    else:
+
+        emitted_stimuli = set()
+
+        for index, question in enumerate(
+            questions
         ):
 
-            stimulus = (
-                stimuli_by_id.get(
-                    parent_id
+            parent_id = (
+                question.get(
+                    "parent_stimulus"
                 )
             )
 
-            if stimulus is None:
-                raise ValueError(
-                    f"Question "
-                    f"{question.get('number')} "
-                    "references missing "
-                    f"stimulus "
-                    f"{parent_id}."
+            # ---------------------------------------------
+            # EMIT PARENT BEFORE FIRST CHILD
+            # ---------------------------------------------
+
+            if (
+                parent_id
+                and parent_id
+                not in emitted_stimuli
+            ):
+
+                stimulus = (
+                    stimuli_by_id.get(
+                        parent_id
+                    )
                 )
+
+                if stimulus is None:
+
+                    raise ValueError(
+                        f"Question "
+                        f"{question.get('number')} "
+                        "references missing "
+                        f"stimulus "
+                        f"{parent_id}."
+                    )
+
+                items.append(
+                    generate_stimulus_xml(
+                        stimulus,
+                        quiz_ident,
+                        media_registry=(
+                            media_registry
+                        ),
+                    )
+                )
+
+                emitted_stimuli.add(
+                    parent_id
+                )
+
+            # ---------------------------------------------
+            # GRADED QUESTION
+            # ---------------------------------------------
+
+            items.append(
+                generate_item_xml(
+                    question,
+                    quiz_ident,
+                    index,
+                    stimulus_idents=(
+                        stimulus_idents
+                    ),
+                )
+            )
+
+        # ---------------------------------------------
+        # ORPHAN / STANDALONE STIMULI
+        # ---------------------------------------------
+
+        for stimulus in stimuli:
+
+            stimulus_id = (
+                stimulus.get(
+                    "id"
+                )
+            )
+
+            if not stimulus_id:
+                continue
+
+            if (
+                stimulus_id
+                in emitted_stimuli
+            ):
+                continue
 
             items.append(
                 generate_stimulus_xml(
@@ -1293,62 +2346,8 @@ def generate_assessment_xml(
             )
 
             emitted_stimuli.add(
-                parent_id
+                stimulus_id
             )
-
-        # -------------------------------------------------
-        # GRADED QUESTION
-        # -------------------------------------------------
-
-        items.append(
-            generate_item_xml(
-                question,
-                quiz_ident,
-                index,
-                stimulus_idents=(
-                    stimulus_idents
-                ),
-            )
-        )
-
-    # -----------------------------------------------------
-    # ORPHAN / STANDALONE STIMULI
-    # -----------------------------------------------------
-    #
-    # Preserve rich content even if it has no associated
-    # graded question.
-    # -----------------------------------------------------
-
-    for stimulus in stimuli:
-
-        stimulus_id = (
-            stimulus.get(
-                "id"
-            )
-        )
-
-        if not stimulus_id:
-            continue
-
-        if (
-            stimulus_id
-            in emitted_stimuli
-        ):
-            continue
-
-        items.append(
-            generate_stimulus_xml(
-                stimulus,
-                quiz_ident,
-                media_registry=(
-                    media_registry
-                ),
-            )
-        )
-
-        emitted_stimuli.add(
-            stimulus_id
-        )
 
     items_xml = (
         "\n".join(

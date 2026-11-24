@@ -12,10 +12,17 @@ from document.extractor import (
 )
 from quiz.parser import parse_structured_document
 from quiz.validator import validate_quiz
+from quiz.document_builder import (
+    build_rich_document,
+)
+from quiz.document_classifier import (
+    classify_rich_document,
+)
 from quiz.normalizer import normalize_quiz
 from qti.package import create_qti_package
 from qti.validator import validate_qti_package
 from ui.math_renderer import render_question_preview
+
 
 PROMPT_PATH = "prompts/quiz_converter.txt"
 
@@ -274,6 +281,11 @@ def reset_quiz():
         )
 
         st.session_state.pop(
+            "rich_document",
+            None,
+        )
+
+        st.session_state.pop(
             "qti_zip",
             None,
         )
@@ -313,6 +325,236 @@ def prepare_quiz(quiz_data):
         reconcile_answer_flags(question)
     return normalize_quiz(quiz_data)
 
+
+def refresh_question_review_state(
+    question,
+):
+    """
+    Recalculate answer-key review state after a user
+    edits a question in the Review workspace.
+    """
+
+    qtype = question.get(
+        "type"
+    )
+
+    choices = (
+        question.get(
+            "choices"
+        )
+        or []
+    )
+
+    correct_choices = [
+        choice
+        for choice in choices
+        if choice.get(
+            "correct"
+        )
+    ]
+
+    missing_answer = False
+    reason = None
+
+    # =====================================================
+    # MULTIPLE CHOICE
+    # =====================================================
+
+    if qtype == "multiple_choice":
+
+        if not choices:
+
+            missing_answer = True
+
+            reason = (
+                "No answer choices were found."
+            )
+
+        elif len(
+            correct_choices
+        ) != 1:
+
+            missing_answer = True
+
+            reason = (
+                "Select exactly one correct answer."
+            )
+
+    # =====================================================
+    # MULTIPLE ANSWER
+    # =====================================================
+
+    elif qtype == "multiple_answer":
+
+        if not choices:
+
+            missing_answer = True
+
+            reason = (
+                "No answer choices were found."
+            )
+
+        elif not correct_choices:
+
+            missing_answer = True
+
+            reason = (
+                "Select at least one correct answer."
+            )
+
+    # =====================================================
+    # TRUE / FALSE
+    # =====================================================
+
+    elif qtype == "true_false":
+
+        if not choices:
+
+            missing_answer = True
+
+            reason = (
+                "True/False answer choices "
+                "were not found."
+            )
+
+        elif len(
+            correct_choices
+        ) != 1:
+
+            missing_answer = True
+
+            reason = (
+                "Select the correct "
+                "True/False answer."
+            )
+
+    # =====================================================
+    # FILL IN THE BLANK
+    # =====================================================
+
+    elif qtype == "fill_in_blank":
+
+        accepted_answers = (
+            question.get(
+                "accepted_answers"
+            )
+            or []
+        )
+
+        accepted_answers = [
+            str(answer).strip()
+            for answer in accepted_answers
+            if str(answer).strip()
+        ]
+
+        question[
+            "accepted_answers"
+        ] = accepted_answers
+
+        if not accepted_answers:
+
+            missing_answer = True
+
+            reason = (
+                "Enter at least one "
+                "accepted answer."
+            )
+
+    # =====================================================
+    # NUMERIC
+    # =====================================================
+
+    elif qtype == "numeric":
+
+        # Numeric is handled separately because None must
+        # not silently become the number zero.
+        return question
+
+    # =====================================================
+    # ESSAY / FILE UPLOAD
+    # =====================================================
+
+    elif qtype in {
+        "essay",
+        "file_upload",
+    }:
+
+        missing_answer = False
+
+    # =====================================================
+    # UPDATE STATE
+    # =====================================================
+
+    if missing_answer:
+
+        question[
+            "requires_review"
+        ] = True
+
+        question[
+            "review_reason"
+        ] = reason
+
+    elif qtype in {
+        "multiple_choice",
+        "multiple_answer",
+        "true_false",
+        "fill_in_blank",
+        "essay",
+        "file_upload",
+    }:
+
+        question[
+            "requires_review"
+        ] = False
+
+        question[
+            "review_reason"
+        ] = None
+
+    return question
+
+def synchronize_reviewed_questions(
+    rich_document,
+    reviewed_questions,
+):
+    """
+    Copy reviewed quiz questions into the canonical
+    RichQuizDocument while preserving document order,
+    stimuli, and text blocks.
+    """
+
+    if rich_document is None:
+        return None
+
+    reviewed_by_number = {
+        question.get("number"): question
+        for question in reviewed_questions
+        if question.get("number") is not None
+    }
+
+    for item in rich_document.items:
+
+        if item.type != "question":
+            continue
+
+        if not item.question:
+            continue
+
+        number = item.question.get(
+            "number"
+        )
+
+        reviewed = reviewed_by_number.get(
+            number
+        )
+
+        if reviewed is None:
+            continue
+
+        item.question = reviewed
+
+    return rich_document
 
 def quiz_issues(questions):
     issues = []
@@ -421,6 +663,10 @@ if st.session_state.workspace == "Create":
                     temp_path
                 )
 
+                # =========================================
+                # V2 — QUESTION / CANVAS PIPELINE
+                # =========================================
+
                 status.write(
                     "Structuring questions and shared content..."
                 )
@@ -428,6 +674,74 @@ if st.session_state.workspace == "Create":
                 parsed = parse_structured_document(
                     extracted
                 )
+
+                # =========================================
+                # TEMPORARY PIPELINE DIAGNOSTIC
+                # =========================================
+
+                status.write(
+                    f"Extractor produced "
+                    f"{len(extracted.get('blocks', []))} "
+                    f"block(s)."
+                )
+
+                status.write(
+                    f"Extractor found "
+                    f"{len(extracted.get('assets', []))} "
+                    f"asset(s)."
+                )
+
+                status.write(
+                    f"Parser found "
+                    f"{len(parsed.get('questions', []))} "
+                    f"question(s)."
+                )
+
+                # =========================================
+                # TEMPORARY BLOCK DIAGNOSTIC
+                # =========================================
+
+                with st.expander(
+                    "Extractor block diagnostic",
+                    expanded=True,
+                ):
+                    for index, block in enumerate(
+                        extracted.get(
+                            "blocks",
+                            [],
+                        )[:80]
+                    ):
+                    
+                        st.write(
+                            {
+                                "index": index,
+                                "type": block.get(
+                                    "type"
+                                ),
+                                "text": str(
+                                    block.get(
+                                        "text",
+                                        ""
+                                    )
+                                )[:300],
+
+                                "style": block.get(
+                                    "style"
+                                ),
+
+                                "is_list_item": block.get(
+                                   "is_list_item"
+                                ),
+
+                                "list_level": block.get(
+                                    "list_level"
+                                ),
+
+                                "num_id": block.get(
+                                    "num_id"
+                                ),
+                            }
+                        )
 
                 validation = validate_quiz(
                     parsed,
@@ -442,7 +756,8 @@ if st.session_state.workspace == "Create":
 
                     raise ValueError(
                         "Document needs review before it can "
-                        "be converted:\n" + messages
+                        "be converted:\n"
+                        + messages
                     )
 
                 quiz_data = prepare_quiz(
@@ -453,8 +768,38 @@ if st.session_state.workspace == "Create":
                                 uploaded_file.name
                             )[0]
                         ),
-                        "questions": parsed["questions"],
+                        "questions": parsed[
+                            "questions"
+                        ],
                     }
+                )
+
+                # =========================================
+                # V3 — RICH DOCUMENT PIPELINE
+                # =========================================
+
+                status.write(
+                    "Understanding document layout..."
+                )
+
+                rich_document = (
+                    build_rich_document(
+                        extracted
+                    )
+                )
+
+                rich_document = (
+                    classify_rich_document(
+                        rich_document
+                    )
+                )
+
+                # =========================================
+                # SESSION STATE
+                # =========================================
+
+                st.session_state.rich_document = (
+                    rich_document
                 )
 
                 st.session_state.document_assets = (
@@ -462,7 +807,10 @@ if st.session_state.workspace == "Create":
                 )
 
                 st.session_state.document_stimuli = (
-                    parsed.get("stimuli", [])
+                    parsed.get(
+                        "stimuli",
+                        [],
+                    )
                 )
 
                 st.session_state.fast_validation = (
@@ -504,6 +852,140 @@ elif st.session_state.workspace == "Review":
     else:
         quiz = st.session_state.quiz_data
         questions = quiz.get("questions", [])
+
+                # =================================================
+        # QUESTION TYPE DIAGNOSTICS
+        # =================================================
+
+        unsupported_questions = [
+            question
+            for question in questions
+            if question.get("type") == "other"
+        ]
+
+        if unsupported_questions:
+
+            st.warning(
+                f"{len(unsupported_questions)} question(s) "
+                "need type review before Canvas export."
+            )
+
+            with st.expander(
+                "Review unrecognized question types",
+                expanded=True,
+            ):
+
+                st.caption(
+                    "CourseCraft preserved these items "
+                    "instead of guessing their Canvas "
+                    "question type."
+                )
+
+                for question in unsupported_questions:
+
+                    number = question.get(
+                        "number"
+                    )
+
+                    prompt = str(
+                        question.get(
+                            "prompt",
+                            "",
+                        )
+                        or ""
+                    )
+
+                    st.markdown(
+                        f"#### Question {number}"
+                    )
+
+                    st.write(
+                        prompt
+                        if prompt
+                        else "(No prompt detected)"
+                    )
+
+                    st.caption(
+                        "Detected type: other"
+                    )
+
+                    choices = (
+                        question.get(
+                            "choices"
+                        )
+                        or []
+                    )
+
+                    if choices:
+
+                        st.write(
+                            "Detected choices:"
+                        )
+
+                        for choice in choices:
+
+                            marker = (
+                                "✓"
+                                if choice.get(
+                                    "correct"
+                                )
+                                else "•"
+                            )
+
+                            st.write(
+                                marker,
+                                choice.get(
+                                    "text",
+                                    "",
+                                ),
+                            )
+
+                    feedback = question.get(
+                        "feedback"
+                    )
+
+                    if feedback:
+
+                        st.write(
+                            "Feedback:",
+                            feedback,
+                        )
+
+                    st.divider()
+                    
+        with st.expander(
+            "Question type diagnostics",
+            expanded=False,
+        ):
+            for question in questions:
+
+                st.write(
+                    {
+                        "number": question.get(
+                            "number"
+                        ),
+                        "type": question.get(
+                            "type"
+                        ),
+                        "prompt": str(
+                            question.get(
+                                "prompt",
+                                "",
+                            )
+                        )[:250],
+                        "requires_review": (
+                            question.get(
+                                "requires_review",
+                                False,
+                            )
+                        ),
+                        "review_reason": (
+                            question.get(
+                                "review_reason"
+                            )
+                        ),
+                    }
+                )
         total_points = sum(question_points(q) for q in questions)
         numeric_count = sum(q.get("type") == "numeric" for q in questions)
         auto_fixes = sum(bool(q.get("_normalization_changes")) or bool(q.get("_answer_flags_reconciled")) for q in questions)
@@ -542,12 +1024,51 @@ elif st.session_state.workspace == "Review":
             st.session_state.selected_question = labels.index(selected)
 
         with right:
-            question = questions[st.session_state.selected_question]
-            number = question.get("number")
-            qtype = question.get("type")
+            question = questions[
+                st.session_state.selected_question
+            ]
+
+            number = question.get(
+                "number"
+            )
+
+            qtype = question.get(
+                "type"
+            )
+
+            # =============================================
+            # REVIEW STATUS
+            # =============================================
+
+            if question.get(
+                "requires_review"
+            ):
+
+                st.warning(
+                    question.get(
+                        "review_reason"
+                    )
+                    or (
+                        "This question needs review "
+                        "before export."
+                    )
+                )
+
+            else:
+
+                st.success(
+                    "This question is ready for export."
+                )
 
             st.markdown(
-                f'<div class="cc-card cc-blue"><div class="cc-card-title">Question {number}</div><div class="cc-small">{pretty_type(qtype)}</div></div>',
+                f'<div class="cc-card cc-blue">'
+                f'<div class="cc-card-title">'
+                f'Question {number}'
+                f'</div>'
+                f'<div class="cc-small">'
+                f'{pretty_type(qtype)}'
+                f'</div>'
+                f'</div>',
                 unsafe_allow_html=True,
             )
 
@@ -639,40 +1160,426 @@ elif st.session_state.workspace == "Review":
                 key=f"prompt_{number}",
             )
 
-            if qtype in {"multiple_choice", "multiple_answer"}:
-                st.subheader("Answer choices")
-                choices = question.get("choices") or []
-                for index, choice in enumerate(choices):
-                    choice_col, correct_col = st.columns([5, 1.25], vertical_alignment="bottom")
+            if qtype in {
+                "multiple_choice",
+                "multiple_answer",
+            }:
+
+                st.subheader(
+                    "Answer choices"
+                )
+
+                choices = (
+                    question.get(
+                        "choices"
+                    )
+                    or []
+                )
+
+                if not choices:
+
+                    st.error(
+                        "No answer choices were "
+                        "detected for this question."
+                    )
+
+                for index, choice in enumerate(
+                    choices
+                ):
+
+                    (
+                        choice_col,
+                        correct_col,
+                    ) = st.columns(
+                        [5, 1.25],
+                        vertical_alignment="bottom",
+                    )
+
                     with choice_col:
-                        choice["text"] = st.text_input(
+
+                        choice[
+                            "text"
+                        ] = st.text_input(
                             f"Choice {index + 1}",
-                            value=choice.get("text", ""),
-                            key=f"choice_{number}_{index}",
-                        )
-                    with correct_col:
-                        choice["correct"] = st.checkbox(
-                            "Correct",
-                            value=bool(choice.get("correct")),
-                            key=f"correct_{number}_{index}",
+                            value=choice.get(
+                                "text",
+                                "",
+                            ),
+                            key=(
+                                f"choice_"
+                                f"{number}_"
+                                f"{index}"
+                            ),
                         )
 
+                    with correct_col:
+
+                        choice[
+                            "correct"
+                        ] = st.checkbox(
+                            "Correct",
+                            value=bool(
+                                choice.get(
+                                    "correct"
+                                )
+                            ),
+                            key=(
+                                f"correct_"
+                                f"{number}_"
+                                f"{index}"
+                            ),
+                        )
+
+                refresh_question_review_state(
+                    question
+                )
+
+            elif qtype == "true_false":
+
+                st.subheader(
+                    "Correct answer"
+                )
+
+                choices = (
+                    question.get(
+                        "choices"
+                    )
+                    or []
+                )
+
+                if not choices:
+
+                    choices = [
+                        {
+                            "text": "True",
+                            "correct": False,
+                        },
+                        {
+                            "text": "False",
+                            "correct": False,
+                        },
+                    ]
+
+                    question[
+                        "choices"
+                    ] = choices
+
+                correct_index = None
+
+                for index, choice in enumerate(
+                    choices
+                ):
+
+                    if choice.get(
+                        "correct"
+                    ):
+
+                        correct_index = index
+                        break
+
+                options = [
+                    choice.get(
+                        "text",
+                        "",
+                    )
+                    for choice in choices
+                ]
+
+                selected_answer = st.radio(
+                    "Select the correct answer",
+                    options=options,
+                    index=correct_index,
+                    key=(
+                        f"true_false_answer_"
+                        f"{number}"
+                    ),
+                )
+
+                for choice in choices:
+
+                    choice[
+                        "correct"
+                    ] = (
+                        choice.get(
+                            "text"
+                        )
+                        == selected_answer
+                    )
+
+                refresh_question_review_state(
+                    question
+                )
+
             elif qtype == "numeric":
-                st.subheader("Numeric answer")
-                a_col, t_col = st.columns(2)
+
+                st.subheader(
+                    "Numeric answer"
+                )
+
+                current_answer = (
+                    question.get(
+                        "numeric_answer"
+                    )
+                )
+
+                current_tolerance = (
+                    question.get(
+                        "numeric_tolerance"
+                    )
+                )
+
+                # =========================================
+                # ANSWER INPUT
+                # =========================================
+                #
+                # Use text input so an unanswered numeric
+                # question can remain truly empty.
+                #
+                # This preserves the important difference:
+                #
+                #     ""   -> no answer supplied
+                #     "0"  -> correct answer is zero
+                # =========================================
+
+                a_col, t_col = st.columns(
+                    2
+                )
+
                 with a_col:
-                    question["numeric_answer"] = st.number_input(
+
+                    answer_text = st.text_input(
                         "Correct answer",
-                        value=float(question.get("numeric_answer") or 0),
-                        key=f"numeric_answer_{number}",
+                        value=(
+                            ""
+                            if current_answer is None
+                            else str(
+                                current_answer
+                            )
+                        ),
+                        placeholder=(
+                            "Enter the correct "
+                            "numeric answer"
+                        ),
+                        key=(
+                            f"numeric_answer_"
+                            f"{number}"
+                        ),
                     )
+
+                # =========================================
+                # TOLERANCE INPUT
+                # =========================================
+
                 with t_col:
-                    question["numeric_tolerance"] = st.number_input(
+
+                    tolerance_text = st.text_input(
                         "Tolerance",
-                        min_value=0.0,
-                        value=float(question.get("numeric_tolerance") or 0),
-                        key=f"numeric_tolerance_{number}",
+                        value=(
+                            ""
+                            if current_tolerance is None
+                            else str(
+                                current_tolerance
+                            )
+                        ),
+                        placeholder=(
+                            "Optional, e.g. 0.01"
+                        ),
+                        key=(
+                            f"numeric_tolerance_"
+                            f"{number}"
+                        ),
                     )
+
+                # =========================================
+                # PARSE ANSWER
+                # =========================================
+
+                answer_text = (
+                    answer_text.strip()
+                )
+
+                if not answer_text:
+
+                    question[
+                        "numeric_answer"
+                    ] = None
+
+                    question[
+                        "requires_review"
+                    ] = True
+
+                    question[
+                        "review_reason"
+                    ] = (
+                        "Enter the correct "
+                        "numeric answer."
+                    )
+
+                else:
+
+                    try:
+
+                        answer_value = float(
+                            answer_text
+                        )
+
+                        question[
+                            "numeric_answer"
+                        ] = (
+                            int(
+                                answer_value
+                            )
+                            if answer_value.is_integer()
+                            else answer_value
+                        )
+
+                        question[
+                            "requires_review"
+                        ] = False
+
+                        question[
+                            "review_reason"
+                        ] = None
+
+                    except ValueError:
+
+                        question[
+                            "numeric_answer"
+                        ] = None
+
+                        question[
+                            "requires_review"
+                        ] = True
+
+                        question[
+                            "review_reason"
+                        ] = (
+                            "The numeric answer must "
+                            "be a valid number."
+                        )
+
+                # =========================================
+                # PARSE TOLERANCE
+                # =========================================
+
+                tolerance_text = (
+                    tolerance_text.strip()
+                )
+
+                if not tolerance_text:
+
+                    question[
+                        "numeric_tolerance"
+                    ] = None
+
+                else:
+
+                    try:
+
+                        tolerance_value = float(
+                            tolerance_text
+                        )
+
+                        if tolerance_value < 0:
+
+                            st.error(
+                                "Tolerance cannot "
+                                "be negative."
+                            )
+
+                        else:
+
+                            question[
+                                "numeric_tolerance"
+                            ] = (
+                                int(
+                                    tolerance_value
+                                )
+                                if (
+                                    tolerance_value
+                                    .is_integer()
+                                )
+                                else tolerance_value
+                            )
+
+                    except ValueError:
+
+                        st.error(
+                            "Tolerance must be "
+                            "a valid number."
+                        )
+
+                # =========================================
+                # TOLERANCE TYPE
+                # =========================================
+
+                tolerance_type = st.selectbox(
+                    "Tolerance type",
+                    options=[
+                        "absolute",
+                        "percent",
+                    ],
+                    index=(
+                        1
+                        if question.get(
+                            "numeric_tolerance_type"
+                        )
+                        == "percent"
+                        else 0
+                    ),
+                    key=(
+                        f"numeric_tolerance_type_"
+                        f"{number}"
+                    ),
+                )
+
+                question[
+                    "numeric_tolerance_type"
+                ] = tolerance_type
+
+            elif qtype == "fill_in_blank":
+
+                st.subheader(
+                    "Accepted answers"
+                )
+
+                existing_answers = (
+                    question.get(
+                        "accepted_answers"
+                    )
+                    or []
+                )
+
+                answers_text = st.text_area(
+                    "Accepted answers",
+                    value="\n".join(
+                        str(answer)
+                        for answer in existing_answers
+                    ),
+                    placeholder=(
+                        "Enter one accepted answer "
+                        "per line"
+                    ),
+                    height=120,
+                    key=(
+                        f"accepted_answers_"
+                        f"{number}"
+                    ),
+                )
+
+                question[
+                    "accepted_answers"
+                ] = [
+                    answer.strip()
+                    for answer in (
+                        answers_text.splitlines()
+                    )
+                    if answer.strip()
+                ]
+
+                refresh_question_review_state(
+                    question
+                )
 
             st.subheader("Question settings")
             p_col, type_col = st.columns(2)
@@ -789,16 +1696,36 @@ elif st.session_state.workspace == "Export":
                 with st.spinner("Building and validating the Canvas package..."):
                     safe_title = quiz.get("title", "CourseCraft_Quiz").replace(" ", "_").replace("/", "_")
                     output_file = f"{safe_title}_QTI.zip"
+                    
+                    rich_document = (
+                        st.session_state.get(
+                            "rich_document"
+                        )
+                    )
+
+                    if rich_document is None:
+                        raise ValueError(
+                            "The rich document model is "
+                            "missing. Analyze the document "
+                            "again before exporting."
+                        )
+
+                    rich_document = (
+                        synchronize_reviewed_questions(
+                            rich_document,
+                            questions,
+                        )
+                    )
+                    
                     create_qti_package(
                         quiz,
                         output_file,
-                        stimuli=st.session_state.get(
-                            "document_stimuli",
-                            [],
-                        ),
                         assets=st.session_state.get(
                             "document_assets",
                             [],
+                        ),
+                        ordered_items=(
+                            rich_document.items
                         ),
                     )
                     results, errors, warnings = validate_qti_package(
@@ -819,7 +1746,7 @@ elif st.session_state.workspace == "Export":
             finally:
                 if output_file and os.path.exists(output_file):
                     os.remove(output_file)
-
+                
         if "qti_zip" in st.session_state:
             st.markdown('<div class="cc-card cc-green"><div class="cc-card-title">Your Canvas quiz is ready</div><div class="cc-small">The package passed CourseCraft validation and is ready for your DEV shell.</div></div>', unsafe_allow_html=True)
             st.download_button(
