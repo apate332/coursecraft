@@ -563,7 +563,27 @@ def _question_starts(
             continue
 
         # ---------------------------------------------
-        # QUESTION RANGE DECLARATION
+        # QUESTION DECLARATION
+        # ---------------------------------------------
+        #
+        # Curriculum may introduce upcoming questions
+        # using either a range:
+        #
+        #     answer questions 3 through 6
+        #
+        # or a single explicit question:
+        #
+        #     use Figures A, B, and C to answer
+        #     Question 1
+        #
+        # A single reference is accepted only when the
+        # surrounding text clearly instructs the learner
+        # to answer that question. This avoids treating
+        # retrospective references such as:
+        #
+        #     As you calculated in Question 1...
+        #
+        # as new question declarations.
         # ---------------------------------------------
 
         referenced = _question_numbers(
@@ -577,6 +597,28 @@ def _question_starts(
             declared_question_numbers.update(
                 referenced
             )
+
+        elif len(
+            referenced
+        ) == 1:
+
+            declaration_text = (
+                text.lower()
+            )
+
+            is_answer_instruction = bool(
+                re.search(
+                    r"\banswer\b.*\bquestion\b",
+                    declaration_text,
+                    re.IGNORECASE,
+                )
+            )
+
+            if is_answer_instruction:
+
+                declared_question_numbers.update(
+                    referenced
+                )
 
         # ---------------------------------------------
         # NUMBERED QUESTION
@@ -596,9 +638,65 @@ def _question_starts(
             )
         )
 
+        # ---------------------------------------------
+        # STRUCTURAL NUMBERED QUESTION
+        # ---------------------------------------------
+        #
+        # Some real curriculum documents contain a
+        # numbered question without a preceding declaration
+        # such as "Answer Questions 1 through 6."
+        #
+        # A numbered non-list paragraph followed by a Word
+        # list item is strong evidence of a selected-response
+        # question:
+        #
+        #     1. Which figure shows...?
+        #     Figure A
+        #     Figure B
+        #     Figure C [*]
+        #
+        # Keep this rule synchronized with parser.py so the
+        # parser and rich-document builder agree about where
+        # questions begin.
+        # ---------------------------------------------
+
+        next_block = None
+
         if (
+            index + 1
+            < len(blocks)
+        ):
+
+            next_block = (
+                blocks[
+                    index + 1
+                ]
+            )
+
+        is_structural_numbered_question = (
+            not bool(
+                block.get(
+                    "is_list_item",
+                    False,
+                )
+            )
+            and next_block is not None
+            and bool(
+                next_block.get(
+                    "is_list_item",
+                    False,
+                )
+            )
+        )
+
+        is_declared_numbered_question = (
             numbered_number
-            not in declared_question_numbers
+            in declared_question_numbers
+        )
+
+        if not (
+            is_declared_numbered_question
+            or is_structural_numbered_question
         ):
             continue
 

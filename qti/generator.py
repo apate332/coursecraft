@@ -1601,6 +1601,7 @@ def generate_item_xml(
     quiz_ident,
     item_index,
     stimulus_idents=None,
+    media_registry=None,
 ):
     # -----------------------------------------------------
     # MATH VALIDATION
@@ -1940,6 +1941,52 @@ def generate_item_xml(
         )
     )
 
+    # -------------------------------------------------
+    # RICH GENERAL FEEDBACK
+    # -------------------------------------------------
+    #
+    # Source Feedback: regions are exported only to
+    # Canvas General Feedback (regardless of answer).
+    #
+    # When structured feedback_parts are available,
+    # render them as Canvas-safe HTML so images, tables,
+    # math, headings, and text remain in source order.
+    # -------------------------------------------------
+
+    source_feedback_parts = (
+        question.get(
+            "feedback_parts"
+        )
+        or []
+    )
+
+    if source_feedback_parts:
+
+        rendered_general_feedback = (
+            render_content_blocks(
+                source_feedback_parts,
+                media_registry=(
+                    media_registry
+                ),
+            )
+        )
+
+        if rendered_general_feedback:
+
+            feedback[
+                "general"
+            ] = (
+                rendered_general_feedback
+            )
+
+            feedback[
+                "correct"
+            ] = ""
+
+            feedback[
+                "incorrect"
+            ] = ""
+
     feedback_parts = []
 
     if feedback[
@@ -2215,12 +2262,16 @@ def generate_assessment_xml(
                     )
 
                 items.append(
+
                     generate_item_xml(
                         question,
                         quiz_ident,
                         question_index,
                         stimulus_idents=(
                             stimulus_idents
+                        ),
+                        media_registry=(
+                            media_registry
                         ),
                     )
                 )
@@ -2310,6 +2361,9 @@ def generate_assessment_xml(
                     index,
                     stimulus_idents=(
                         stimulus_idents
+                    ),
+                    media_registry=(
+                        media_registry
                     ),
                 )
             )

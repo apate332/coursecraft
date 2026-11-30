@@ -42,9 +42,6 @@ SECTION_BOUNDARY_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
-# =========================================================
-# EXPLICIT TYPE LABELS
-# =========================================================
 
 # =========================================================
 # EXPLICIT TYPE LABELS
@@ -687,6 +684,7 @@ def _new_question(number):
         "choices": [],
 
         "feedback": None,
+        "feedback_parts": [],
 
         "_collecting_feedback": False,
 
@@ -1424,7 +1422,7 @@ def _infer_question_type(
 
         return "numeric"
 
-        # -----------------------------------------------------
+    # -----------------------------------------------------
     # NUMERIC PROMPT STRUCTURE
     # -----------------------------------------------------
     #
@@ -1549,9 +1547,9 @@ def _infer_question_type(
 
             return "multiple_answer"
 
-        # -------------------------------------------------
-        # MULTIPLE CHOICE
-        # -------------------------------------------------
+    # -------------------------------------------------
+    # MULTIPLE CHOICE
+    # -------------------------------------------------
 
         if correct_count == 1:
 
@@ -2638,11 +2636,24 @@ def parse_structured_document(
 
             if current is not None:
 
-                current[
-                    "prompt_parts"
-                ].append(
-                    rich
-                )
+                if current.get(
+                    "_collecting_feedback",
+                    False,
+                ):
+
+                    current[
+                        "feedback_parts"
+                    ].append(
+                        rich
+                    )
+
+                else:
+
+                    current[
+                        "prompt_parts"
+                    ].append(
+                        rich
+                    )
 
             else:
 
@@ -2700,6 +2711,28 @@ def parse_structured_document(
             declared_question_numbers.update(
                 declared_numbers
             )
+
+        elif (
+            len(declared_numbers) == 1
+        ):
+
+            declaration_text = (
+                text.lower()
+            )
+
+            is_answer_instruction = bool(
+                re.search(
+                    r"\banswer\b.*\bquestion\b",
+                    declaration_text,
+                    re.IGNORECASE,
+                )
+            )
+
+            if is_answer_instruction:
+
+                declared_question_numbers.update(
+                    declared_numbers
+                )
             
         if (
             title == text
@@ -2726,7 +2759,59 @@ def parse_structured_document(
 
         is_declared_numbered_question = False
 
+        is_structural_numbered_question = False
+
         if numbered_question_match:
+
+            # ---------------------------------------------
+            # STRUCTURAL NUMBERED QUESTION
+            # ---------------------------------------------
+            #
+            # Some curriculum documents contain numbered
+            # questions without a preceding declaration
+            # such as "Answer Questions 1 through 6."
+            #
+            # A numbered non-list paragraph followed by a
+            # Word list item is strong evidence of a real
+            # selected-response question:
+            #
+            #     1. Which figure shows...?
+            #     Figure A       <- Word list item
+            #     Figure B
+            #     Figure C [*]
+            #
+            # This avoids treating ordinary numbered Word
+            # lists as quiz questions.
+            # ---------------------------------------------
+
+            next_block = None
+
+            if (
+                index + 1
+                < len(blocks)
+            ):
+
+                next_block = (
+                    blocks[
+                        index + 1
+                    ]
+                )
+
+            is_structural_numbered_question = (
+                not bool(
+                    block.get(
+                        "is_list_item",
+                        False,
+                    )
+                )
+                and next_block is not None
+                and bool(
+                    next_block.get(
+                        "is_list_item",
+                        False,
+                    )
+                )
+            )
 
             numbered_question_number = int(
                 numbered_question_match.group(
@@ -2741,7 +2826,10 @@ def parse_structured_document(
 
         if (
             not question_match
-            and is_declared_numbered_question
+            and (
+                is_declared_numbered_question
+                or is_structural_numbered_question
+            )
         ):
 
             finished = (
@@ -2857,6 +2945,56 @@ def parse_structured_document(
                 )
 
             continue
+
+        # =================================================
+        # FEEDBACK START BEFORE HEADING BOUNDARY
+        # =================================================
+        #
+        # Real curriculum documents commonly style the
+        # literal "Feedback:" marker as a Word heading
+        # (often Heading 5).
+        #
+        # Feedback belongs to the active question and must
+        # therefore be recognized BEFORE the generic
+        # heading-boundary logic below.
+        #
+        # Otherwise:
+        #
+        # Feedback:
+        #
+        # incorrectly finalizes the question and leaks the
+        # feedback into ordinary document content.
+        # =================================================
+
+        feedback_match = (
+            FEEDBACK_RE.match(
+                text
+            )
+        )
+
+        if (
+            current is not None
+            and feedback_match
+        ):
+
+            feedback_text = (
+                feedback_match.group(
+                    1
+                ).strip()
+            )
+
+            current[
+                "_collecting_feedback"
+            ] = True
+
+            if feedback_text:
+
+                current[
+                    "feedback"
+                ] = feedback_text
+
+            continue
+
         # =================================================
         # DOCUMENT SECTION BOUNDARY
         # =================================================
@@ -2869,7 +3007,7 @@ def parse_structured_document(
         # return CourseCraft to ordinary document flow.
         # =================================================
 
-                # =================================================
+        # =================================================
         # HEADING BOUNDARY
         # =================================================
         #
@@ -2896,14 +3034,46 @@ def parse_structured_document(
         is_heading_boundary = (
             block_type
             == "heading"
+            and not (
+                current is not None
+                and current.get(
+                    "_collecting_feedback",
+                    False,
+                )
+            )
+        )
+
+        is_strong_section_boundary = bool(
+            re.match(
+                r"^(?:"
+                r"Objective\s+\d+\s*:|"
+                r"Step\s+\d+\s*:|"
+                r"Directions\s*$"
+                r")",
+                text,
+                re.IGNORECASE,
+            )
+        )
+
+        is_regular_section_boundary = bool(
+            SECTION_BOUNDARY_RE.match(
+                text
+            )
         )
 
         if (
             current is not None
             and (
-                is_heading_boundary
-                or SECTION_BOUNDARY_RE.match(
-                    text
+                is_strong_section_boundary
+                or (
+                    not current.get(
+                        "_collecting_feedback",
+                        False,
+                    )
+                    and (
+                        is_heading_boundary
+                        or is_regular_section_boundary
+                    )
                 )
             )
         ):
@@ -3075,35 +3245,6 @@ def parse_structured_document(
 
             continue
         
-        # =================================================
-        # FEEDBACK
-        # =================================================
-
-        feedback_match = (
-            FEEDBACK_RE.match(
-                text
-            )
-        )
-
-        if feedback_match:
-
-            feedback_text = (
-                feedback_match.group(
-                    1
-                ).strip()
-            )
-
-            current[
-                "_collecting_feedback"
-            ] = True
-
-            if feedback_text:
-
-                current[
-                    "feedback"
-                ] = feedback_text
-
-            continue
 
         # =================================================
         # CORRECT ANSWER
@@ -3555,6 +3696,149 @@ def parse_structured_document(
 
                 continue
 
+                # =================================================
+        # FEEDBACK END BEFORE DOCUMENT SECTION
+        # =================================================
+        #
+        # A normal paragraph immediately before a strong
+        # document section boundary belongs to document
+        # flow rather than to the preceding question's
+        # feedback.
+        #
+        # Example:
+        #
+        #     Feedback explanation...
+        #     Now that you have considered...
+        #     Step 2: ...
+        #
+        # The transition paragraph belongs with the next
+        # document section, not with General Feedback.
+        # =================================================
+
+        if current.get(
+            "_collecting_feedback"
+        ):
+
+            next_block = None
+
+            if (
+                index + 1
+                < len(blocks)
+            ):
+
+                next_block = (
+                    blocks[
+                        index + 1
+                    ]
+                )
+
+            next_text = ""
+
+            if next_block is not None:
+
+                next_text = str(
+                    next_block.get(
+                        "text",
+                        "",
+                    )
+                    or ""
+                ).strip()
+
+            next_is_section_boundary = bool(
+                next_text
+                and SECTION_BOUNDARY_RE.match(
+                    next_text
+                )
+            )
+
+            if (
+                block_type == "paragraph"
+                and next_is_section_boundary
+            ):
+
+                finished = (
+                    _finalize_question(
+                        current
+                    )
+                )
+
+                if finished:
+
+                    questions.append(
+                        finished
+                    )
+
+                current = None
+
+                content_blocks.append(
+                    _content_block(
+                        block
+                    )
+                )
+
+                continue
+
+        # =================================================
+        # GENERAL FEEDBACK CONTENT BEFORE ANSWER CHOICES
+        # =================================================
+        #
+        # Once Feedback: has been encountered, ordinary
+        # text and Word-list paragraphs belong to general
+        # feedback, not to the question's answer choices.
+        #
+        # Example:
+        #
+        #     Feedback:
+        #     Answer: 8
+        #     To determine this frequency...
+        #     - Ensure that your sample...
+        #     - Choose ranges for the bins...
+        #
+        # The Word-list items above are feedback content,
+        # not additional answer choices.
+        #
+        # Correct Answer / Answer metadata has already been
+        # handled earlier in the parser.
+        # =================================================
+
+        if current.get(
+            "_collecting_feedback"
+        ):
+
+            current[
+                "feedback_parts"
+            ].append(
+                _content_block(
+                    block
+                )
+            )
+
+            existing_feedback = str(
+                current.get(
+                    "feedback",
+                    "",
+                )
+                or ""
+            ).strip()
+
+            if existing_feedback:
+
+                current[
+                    "feedback"
+                ] = (
+                    existing_feedback
+                    + "\n\n"
+                    + text
+                )
+
+            else:
+
+                current[
+                    "feedback"
+                ] = text
+
+            continue
+
         # =================================================
         # ANSWER CHOICE
         # =================================================
@@ -3691,70 +3975,9 @@ def parse_structured_document(
 
             continue
 
-        # =================================================
-        # GENERAL FEEDBACK CONTENT
-        # =================================================
-        #
-        # Once Feedback: has been encountered, remaining
-        # ordinary paragraphs belong to general feedback
-        # rather than the student-facing question prompt.
-        #
-        # Structured metadata and answer choices are handled
-        # above this point before feedback collection.
-        # =================================================
-
-        if current.get(
-            "_collecting_feedback"
-        ):
-
-            existing_feedback = str(
-                current.get(
-                    "feedback",
-                    "",
-                )
-                or ""
-            ).strip()
-
-            if existing_feedback:
-
-                current[
-                    "feedback"
-                ] = (
-                    existing_feedback
-                    + "\n\n"
-                    + text
-                )
-
-            else:
-
-                current[
-                    "feedback"
-                ] = text
-
-            continue
-
-        # =================================================
-        # ORDINARY QUESTION TEXT
-        # =================================================
-        #
-        # Before attaching ordinary text to a question,
-        # inspect the next source block.
-        #
-        # Real curriculum documents often use:
-        #
-        #     Question prompt
-        #     warning / instruction paragraph
-        #     image
-        #     next section heading
-        #
-        # The paragraph immediately before ordinary rich
-        # content may belong to document flow rather than
-        # to the question.
-        #
-        # document_builder.py uses the same conservative
-        # structural interpretation when calculating
-        # question source spans.
-        # =================================================
+        # -------------------------------------------------
+        # NEXT SOURCE BLOCK
+        # -------------------------------------------------
 
         next_block = None
 

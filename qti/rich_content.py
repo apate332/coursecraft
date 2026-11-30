@@ -2,6 +2,60 @@ import html
 
 from qti.media import image_html
 
+def _value(
+    block,
+    name,
+    default=None,
+):
+    if isinstance(
+        block,
+        dict,
+    ):
+        return block.get(
+            name,
+            default,
+        )
+
+    return getattr(
+        block,
+        name,
+        default,
+    )
+
+
+def _metadata(
+    block,
+):
+    if isinstance(
+        block,
+        dict,
+    ):
+        return {
+            "width_inches": block.get(
+                "width_inches"
+            ),
+            "height_inches": block.get(
+                "height_inches"
+            ),
+            "alignment": block.get(
+                "alignment"
+            ),
+        }
+
+    value = getattr(
+        block,
+        "metadata",
+        {},
+    )
+
+    return (
+        value
+        if isinstance(
+            value,
+            dict,
+        )
+        else {}
+    )
 
 # =========================================================
 # BASIC HELPERS
@@ -69,15 +123,20 @@ def _table_html(
     block,
 ):
     existing = str(
-        block.html
+        _value(
+            block,
+            "html",
+            "",
+        )
         or ""
     ).strip()
 
-    if existing:
-        return existing
-
     rows = (
-        block.rows
+        _value(
+            block,
+            "rows",
+            [],
+        )
         or []
     )
 
@@ -138,7 +197,11 @@ def _image_html(
         )
 
     filename = str(
-        block.filename
+        _value(
+            block,
+            "filename",
+            "",
+        )
         or ""
     ).strip()
 
@@ -157,22 +220,25 @@ def _image_html(
     image = image_html(
         packaged,
         alt_text=(
-            block.alt_text
+            _value(
+                block,
+                "alt_text",
+                "",
+            )
             or ""
         ),
         title=(
-            block.title
+            _value(
+                block,
+                "title",
+                "",
+            )
             or ""
         ),
     )
 
-    metadata = (
-        block.metadata
-        if isinstance(
-            block.metadata,
-            dict,
-        )
-        else {}
+    metadata = _metadata(
+        block
     )
 
     width = _dimension(
@@ -258,7 +324,15 @@ def render_content_block(
     """
 
     kind = str(
-        block.kind
+        _value(
+            block,
+            "kind",
+            _value(
+                block,
+                "type",
+                "",
+            ),
+        )
         or ""
     ).strip().lower()
 
@@ -269,17 +343,17 @@ def render_content_block(
     if kind == "paragraph":
 
         if (
-            block.html
+            _value(block, "html", "")
             and str(
-                block.html
+                _value(block, "html", "")
             ).strip()
         ):
             return str(
-                block.html
+                _value(block, "html", "")
             )
 
         text = _escape_text(
-            block.text
+            _value(block, "text", "")
         )
 
         if not text:
@@ -301,7 +375,7 @@ def render_content_block(
     if kind == "heading":
 
         text = _escape_text(
-            block.text
+            _value(block, "text", "")
         )
 
         if not text:
@@ -310,7 +384,11 @@ def render_content_block(
         try:
 
             level = int(
-                block.level
+                _value(
+                    block,
+                    "level",
+                    2,
+                )
                 or 2
             )
 
@@ -363,7 +441,11 @@ def render_content_block(
     if kind == "math":
 
         latex = str(
-            block.latex
+            _value(
+                block,
+                "latex",
+                "",
+            )
             or ""
         ).strip()
 
@@ -384,13 +466,21 @@ def render_content_block(
             + "</p>"
         )
 
+
     raise ValueError(
         "Unsupported rich content block: "
         + str(
-            block.kind
+            _value(
+                block,
+                "kind",
+                _value(
+                    block,
+                    "type",
+                    "unknown",
+                ),
+            )
         )
     )
-
 
 # =========================================================
 # CONTENT BLOCK LIST

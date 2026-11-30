@@ -134,7 +134,17 @@ def canvas_media_references(
 
     pattern = re.compile(
         r"\$IMS-CC-FILEBASE\$/"
-        r"([^\"'<>]+)"
+        r"(.+?)"
+        r"(?="
+        r"&quot;|"
+        r"&#34;|"
+        r"&#x22;|"
+        r"\"|"
+        r"'|"
+        r"<|"
+        r">"
+        r")",
+        re.IGNORECASE,
     )
 
     references = set()
