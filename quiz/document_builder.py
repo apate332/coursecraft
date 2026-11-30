@@ -758,7 +758,86 @@ def _is_shared_content_boundary(
         return True
 
     return False
+def _is_feedback_marker(
+    block,
+):
+    """
+    Return True when a source block explicitly begins
+    a feedback region.
+    """
 
+    text = _text(
+        block
+    ).strip()
+
+    return bool(
+        re.match(
+            r"^(?:Feedback|Explanation|Rationale)"
+            r"\s*:",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_answer_choice_block(
+    block,
+):
+    """
+    Detect source blocks that structurally represent
+    answer choices.
+
+    Supports both literal A./B./C. choices and Word
+    automatic-list choices preserved by the extractor.
+    """
+
+    text = _text(
+        block
+    ).strip()
+
+    if block.get(
+        "is_list_item",
+        False,
+    ):
+        return True
+
+    return bool(
+        re.match(
+            r"^[A-Z][\.\)]\s+.+$",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_strong_question_exit(
+    block,
+):
+    """
+    Detect positive evidence that the current question
+    has ended and ordinary document flow has resumed.
+
+    Rich content alone is intentionally NOT a boundary.
+    """
+
+    text = _text(
+        block
+    ).strip()
+
+    if not text:
+        return False
+
+    return bool(
+        re.match(
+            r"^(?:"
+            r"Objective\s+\d+\b|"
+            r"Step\s+\d+\s*:|"
+            r"Directions\s*$"
+            r")",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 def _question_spans(
     blocks,
@@ -863,6 +942,22 @@ def _question_spans(
         )
 
         # -------------------------------------------------
+        # QUESTION SOURCE STATE
+        # -------------------------------------------------
+        #
+        # Rich content must be interpreted in context.
+        #
+        # An image following an answer choice is part of
+        # that choice. An image/table/math encountered after
+        # Feedback: belongs to feedback.
+        #
+        # Rich content by itself is therefore not enough
+        # evidence that a question has ended.
+        # -------------------------------------------------
+
+        source_state = "question"
+
+        # -------------------------------------------------
         # SEARCH FOR EARLIER DOCUMENT BOUNDARY
         # -------------------------------------------------
 
@@ -876,6 +971,95 @@ def _question_spans(
                     index
                 ]
             )
+
+            candidate_type = (
+                candidate.get(
+                    "type"
+                )
+            )
+
+            # ---------------------------------------------
+            # NEXT SOURCE BLOCK
+            # ---------------------------------------------
+
+            next_block = None
+
+            if (
+                index + 1
+                < next_question_index
+            ):
+
+                next_block = (
+                    blocks[
+                        index + 1
+                    ]
+                )
+
+            next_is_strong_exit = bool(
+                next_block is not None
+                and _is_strong_question_exit(
+                    next_block
+                )
+            )
+
+            # ---------------------------------------------
+            # FEEDBACK → DOCUMENT TRANSITION
+            # ---------------------------------------------
+            #
+            # A normal paragraph immediately before a
+            # strong section boundary belongs to ordinary
+            # document flow rather than to the preceding
+            # question's feedback.
+            #
+            # Example:
+            #
+            #   feedback explanation
+            #   Now that you have considered...
+            #   Step 2: ...
+            #
+            # Keep both the transition paragraph and the
+            # following section outside the question.
+            # ---------------------------------------------
+
+            if (
+                source_state
+                == "feedback"
+                and candidate_type
+                == "paragraph"
+                and next_is_strong_exit
+            ):
+
+                end_index = (
+                    index
+                )
+
+                break
+
+            # ---------------------------------------------
+            # FEEDBACK STATE
+            # ---------------------------------------------
+
+            if _is_feedback_marker(
+                candidate
+            ):
+
+                source_state = "feedback"
+                continue
+
+            # ---------------------------------------------
+            # ANSWER-CHOICE STATE
+            # ---------------------------------------------
+
+            if (
+                source_state
+                != "feedback"
+                and _is_answer_choice_block(
+                    candidate
+                )
+            ):
+
+                source_state = "choice"
+                continue
 
             # ---------------------------------------------
             # SHARED CONTENT FOR FUTURE QUESTIONS
@@ -911,8 +1095,26 @@ def _question_spans(
             # ORDINARY DOCUMENT STRUCTURE
             # ---------------------------------------------
 
-            if _is_document_content_boundary(
-                candidate
+            if (
+                source_state
+                == "feedback"
+                and _is_strong_question_exit(
+                    candidate
+                )
+            ):
+
+                end_index = (
+                    index
+                )
+
+                break
+
+            if (
+                source_state
+                != "feedback"
+                and _is_document_content_boundary(
+                    candidate
+                )
             ):
 
                 end_index = (
@@ -933,17 +1135,28 @@ def _question_spans(
             # question from becoming part of the question.
             # ---------------------------------------------
 
-            candidate_type = (
-                candidate.get(
-                    "type"
-                )
-            )
 
             if candidate_type in {
                 "image",
                 "table",
                 "math",
             }:
+                # -----------------------------------------
+                # QUESTION-OWNED RICH CONTENT
+                # -----------------------------------------
+                #
+                # Rich content following an answer choice
+                # belongs to that choice/question.
+                #
+                # Once Feedback: has started, rich content
+                # belongs to General Feedback.
+                # -----------------------------------------
+
+                if source_state in {
+                    "choice",
+                    "feedback",
+                }:
+                    continue
 
                 candidate_text = (
                     _text(
@@ -1248,6 +1461,56 @@ def _content_question_references(
 
     return numbers
 
+# =========================================================
+# STIMULUS SECTION START
+# =========================================================
+
+def _stimulus_section_start(
+    pending_content,
+    reference_index,
+):
+    """
+    Recover the nearest Step heading that introduces the
+    shared-question context.
+
+    If no reliable Step heading exists, preserve the
+    original explicit-reference boundary.
+    """
+
+    if (
+        reference_index is None
+        or reference_index <= 0
+    ):
+        return reference_index
+
+    for index in range(
+        reference_index - 1,
+        -1,
+        -1,
+    ):
+
+        block = pending_content[
+            index
+        ]
+
+        text = str(
+            block.text
+            or ""
+        ).strip()
+
+        if not text:
+            continue
+
+        if re.match(
+            r"^Step\s+\d+\s*:",
+            text,
+            re.IGNORECASE,
+        ):
+
+            return index
+
+    return reference_index
+
 
 def _find_matching_stimulus(
     pending_content,
@@ -1380,9 +1643,16 @@ def _find_matching_stimulus(
                 )
             ):
 
+                section_start = (
+                    _stimulus_section_start(
+                        pending_content,
+                        content_index,
+                    )
+                )
+
                 return (
                     stimulus,
-                    content_index,
+                    section_start,
                 )
 
     return (
