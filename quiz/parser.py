@@ -666,6 +666,43 @@ def _question_numbers(text):
 
     return []
 
+def _is_choice_description(
+    text,
+    choice,
+):
+    """
+    Detect descriptive text explicitly associated with
+    the active answer choice.
+
+    Example:
+
+        choice: Figure A
+        text:   Figure A long description
+    """
+
+    text = str(
+        text
+        or ""
+    ).strip()
+
+    choice_text = str(
+        choice.get(
+            "text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    if (
+        not text
+        or not choice_text
+    ):
+        return False
+
+    return text.lower().startswith(
+        choice_text.lower()
+        + " "
+    )
 
 # =========================================================
 # QUESTION MODEL
@@ -682,6 +719,11 @@ def _new_question(number):
         "points": None,
 
         "choices": [],
+
+        # Tracks the choice currently receiving adjacent
+        # rich content such as images, descriptions, tables,
+        # or math.
+        "_active_choice_index": None,
 
         "feedback": None,
         "feedback_parts": [],
@@ -2028,6 +2070,11 @@ def _finalize_question(
     )
 
     question.pop(
+        "_active_choice_index",
+        None,
+    )
+
+    question.pop(
         "_numeric_metadata",
         None,
     )
@@ -2317,6 +2364,14 @@ def _build_stimuli(blocks):
             "type"
         )
 
+        text = str(
+            block.get(
+                "text",
+                "",
+            )
+            or ""
+        ).strip()
+
         if block_type not in {
             "paragraph",
             "heading",
@@ -2603,6 +2658,28 @@ def parse_structured_document(
             "type"
         )
 
+        text = str(
+            block.get(
+                "text",
+                "",
+            )
+            or ""
+        ).strip()
+
+        # -------------------------------------------------
+        # ACTIVE ANSWER CHOICE
+        # -------------------------------------------------
+
+        active_choice_index = None
+
+        if current is not None:
+
+            active_choice_index = (
+                current.get(
+                    "_active_choice_index"
+                )
+            )
+
         # -------------------------------------------------
         # RICH CONTENT ALREADY USED BY SHARED STIMULUS
         # -------------------------------------------------
@@ -2636,6 +2713,10 @@ def parse_structured_document(
 
             if current is not None:
 
+                # -----------------------------------------
+                # FEEDBACK RICH CONTENT
+                # -----------------------------------------
+
                 if current.get(
                     "_collecting_feedback",
                     False,
@@ -2647,6 +2728,29 @@ def parse_structured_document(
                         rich
                     )
 
+                # -----------------------------------------
+                # ANSWER-CHOICE RICH CONTENT
+                # -----------------------------------------
+
+                elif (
+                    active_choice_index
+                    is not None
+                ):
+
+                    current[
+                        "choices"
+                    ][
+                        active_choice_index
+                    ][
+                        "content"
+                    ].append(
+                        rich
+                    )
+
+                # -----------------------------------------
+                # QUESTION PROMPT RICH CONTENT
+                # -----------------------------------------
+
                 else:
 
                     current[
@@ -2655,32 +2759,63 @@ def parse_structured_document(
                         rich
                     )
 
-            else:
+            continue
 
-                content_blocks.append(
-                    rich
+        # =================================================
+        # DESCRIPTION BELONGING TO ACTIVE CHOICE
+        # =================================================
+
+        if (
+            current is not None
+            and active_choice_index
+            is not None
+            and block_type
+            in {
+                "paragraph",
+                "heading",
+            }
+            and active_choice_index
+            < len(
+                current.get(
+                    "choices",
+                    [],
+                )
+            )
+        ):
+
+            active_choice = (
+                current[
+                    "choices"
+                ][
+                    active_choice_index
+                ]
+            )
+
+            if _is_choice_description(
+                text,
+                active_choice,
+            ):
+
+                active_choice[
+                    "content"
+                ].append(
+                    _content_block(
+                        block
+                    )
                 )
 
-            continue
+                continue
 
         # -------------------------------------------------
         # TEXT
         # -------------------------------------------------
-
-        text = str(
-            block.get(
-                "text",
-                "",
-            )
-            or ""
-        ).strip()
 
         if not text:
             continue
 
         # Don't duplicate title.
 
-                # =================================================
+        # =================================================
         # DECLARED QUESTION RANGE
         # =================================================
         #
@@ -2982,6 +3117,10 @@ def parse_structured_document(
                     1
                 ).strip()
             )
+
+            current[
+                "_active_choice_index"
+            ] = None
 
             current[
                 "_collecting_feedback"
@@ -3696,7 +3835,7 @@ def parse_structured_document(
 
                 continue
 
-                # =================================================
+        # =================================================
         # FEEDBACK END BEFORE DOCUMENT SECTION
         # =================================================
         #
@@ -3779,65 +3918,77 @@ def parse_structured_document(
                 continue
 
         # =================================================
-        # GENERAL FEEDBACK CONTENT BEFORE ANSWER CHOICES
+        # FEEDBACK END BEFORE FUTURE QUESTION CONTENT
         # =================================================
         #
-        # Once Feedback: has been encountered, ordinary
-        # text and Word-list paragraphs belong to general
-        # feedback, not to the question's answer choices.
+        # A block that explicitly references later
+        # questions cannot belong to the current question's
+        # feedback.
         #
         # Example:
         #
-        #     Feedback:
-        #     Answer: 8
-        #     To determine this frequency...
-        #     - Ensure that your sample...
-        #     - Choose ranges for the bins...
+        #     Question 2
+        #     Feedback: ...
         #
-        # The Word-list items above are feedback content,
-        # not additional answer choices.
+        #     Data table for Questions 3-4
+        #     <table>
         #
-        # Correct Answer / Answer metadata has already been
-        # handled earlier in the parser.
+        # The table heading begins shared/document content
+        # for Questions 3-4 and must not be absorbed into
+        # Question 2 General Feedback.
         # =================================================
 
         if current.get(
-            "_collecting_feedback"
+            "_collecting_feedback",
+            False,
         ):
 
-            current[
-                "feedback_parts"
-            ].append(
-                _content_block(
-                    block
+            referenced_numbers = (
+                _question_numbers(
+                    text
                 )
             )
 
-            existing_feedback = str(
+            current_number = (
                 current.get(
-                    "feedback",
-                    "",
+                    "number"
                 )
-                or ""
-            ).strip()
+            )
 
-            if existing_feedback:
+            references_future_question = (
+                current_number is not None
+                and referenced_numbers
+                and any(
+                    number
+                    > current_number
+                    for number
+                    in referenced_numbers
+                )
+            )
 
-                current[
-                    "feedback"
-                ] = (
-                    existing_feedback
-                    + "\n\n"
-                    + text
+            if references_future_question:
+
+                finished = (
+                    _finalize_question(
+                        current
+                    )
                 )
 
-            else:
+                if finished:
 
-                current[
-                    "feedback"
-                ] = text
+                    questions.append(
+                        finished
+                    )
 
-            continue
+                current = None
+
+                content_blocks.append(
+                    _content_block(
+                        block
+                    )
+                )
+
+                continue
 
         # =================================================
         # ANSWER CHOICE
@@ -3931,6 +4082,8 @@ def parse_structured_document(
                             correct
                         ),
 
+                        "content": [],
+
                         "source": (
                             "word_list"
                             if is_word_list_choice
@@ -3950,6 +4103,17 @@ def parse_structured_document(
                             )
                         ),
                     }
+                )
+
+                current[
+                    "_active_choice_index"
+                ] = (
+                    len(
+                        current[
+                            "choices"
+                        ]
+                    )
+                    - 1
                 )
 
             continue
@@ -3999,6 +4163,60 @@ def parse_structured_document(
             if next_block
             else None
         )
+
+        # =================================================
+        # RICH CONTENT BELONGING TO ACTIVE CHOICE
+        # =================================================
+        #
+        # A visual answer choice may be represented in Word
+        # as:
+        #
+        #     Figure A
+        #     <image>
+        #     Figure A long description
+        #
+        # or:
+        #
+        #     Figure B
+        #     Figure B long description
+        #     <image>
+        #
+        # Rich content encountered while a choice is active
+        # belongs to that choice rather than terminating the
+        # question.
+        # =================================================
+
+        active_choice_index = (
+            current.get(
+                "_active_choice_index"
+            )
+        )
+
+        if (
+            active_choice_index
+            is not None
+            and block_type
+            in {
+                "image",
+                "table",
+                "math",
+            }
+        ):
+
+            current[
+                "choices"
+            ][
+                active_choice_index
+            ][
+                "content"
+            ].append(
+                _content_block(
+                    block
+                )
+            )
+
+            continue
+
 
         # -------------------------------------------------
         # TEXT DIRECTLY BEFORE ORDINARY RICH CONTENT

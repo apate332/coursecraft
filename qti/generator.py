@@ -395,6 +395,7 @@ def choice_question_xml(
     question,
     item_ident,
     answer_base,
+    media_registry=None,
 ):
     question_type = (
         question["type"]
@@ -441,6 +442,9 @@ def choice_question_xml(
             render_choice(
                 choice,
                 question,
+                media_registry=(
+                    media_registry
+                ),
             )
         )
 
@@ -1693,6 +1697,9 @@ def generate_item_xml(
             question,
             item_ident,
             answer_base,
+            media_registry=(
+                media_registry
+            ),
         )
 
     elif (

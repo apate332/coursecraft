@@ -1,6 +1,7 @@
 import html
 import re
 
+from qti.rich_content import render_content_blocks
 
 MATH_MARKER_PATTERN = re.compile(
     r"\{\{(MATH\s+\d+)\}\}"
@@ -254,17 +255,20 @@ def render_feedback(question):
 def render_choice(
     choice,
     question,
+    media_registry=None,
 ):
     """
     Render an answer choice.
 
-    Supports both:
+    Supports:
 
-        choice["text"] = "..."
-        choice["math"] = [...]
+        choice["text"]
+        choice["math"]
+        choice["content"]
 
-    If choice-level math exists, it is temporarily merged
-    with question-level math for marker resolution.
+    Rich choice content may contain images, paragraphs,
+    tables, headings, or math preserved from the source
+    document.
     """
 
     choice_text = choice.get(
@@ -277,11 +281,14 @@ def render_choice(
         [],
     ) or []
 
-    if not choice_math:
-        return render_text_with_math(
-            choice_text,
-            question,
-        )
+    choice_content = choice.get(
+        "content",
+        [],
+    ) or []
+
+    # -----------------------------------------------------
+    # MATH CONTEXT
+    # -----------------------------------------------------
 
     combined_question = dict(
         question
@@ -302,9 +309,40 @@ def render_choice(
         "math"
     ] = combined_math
 
-    return render_text_with_math(
-        choice_text,
-        combined_question,
+    # -----------------------------------------------------
+    # CHOICE LABEL
+    # -----------------------------------------------------
+
+    rendered_text = (
+        render_text_with_math(
+            choice_text,
+            combined_question,
+        )
+    )
+
+    # -----------------------------------------------------
+    # RICH CHOICE CONTENT
+    # -----------------------------------------------------
+
+    if not choice_content:
+        return rendered_text
+
+    rendered_content = (
+        render_content_blocks(
+            choice_content,
+            media_registry=(
+                media_registry
+            ),
+        )
+    )
+
+    if not rendered_content:
+        return rendered_text
+
+    return (
+        rendered_text
+        + "\n"
+        + rendered_content
     )
 
 
