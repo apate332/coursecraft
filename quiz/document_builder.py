@@ -500,7 +500,14 @@ def _question_starts(
     """
     Return ordered:
 
-        [(block_index, question_number), ...]
+[
+    (
+        block_index,
+        question_number,
+        source_index,
+    ),
+    ...
+]
 
     Supports both:
 
@@ -514,6 +521,84 @@ def _question_starts(
     """
 
     starts = []
+
+        # =====================================================
+    # QUESTION OCCURRENCE IDENTITY
+    # =====================================================
+    #
+    # Source numbering may restart in later document
+    # sections:
+    #
+    #     Q1 Q2 Q3 ... Q8
+    #     Q1 Q2 Q3 ... Q7
+    #     Q1 Q2 Q3
+    #
+    # Track every parsed occurrence independently so a
+    # source question number is not treated as a globally
+    # unique identity.
+    # =====================================================
+
+    parsed_indexes_by_number = {}
+
+    if parsed is not None:
+
+        for source_index, question in enumerate(
+            parsed.get(
+                "questions",
+                [],
+            )
+        ):
+
+            number = question.get(
+                "number"
+            )
+
+            if number is None:
+                continue
+
+            parsed_indexes_by_number.setdefault(
+                number,
+                [],
+            ).append(
+                source_index
+            )
+
+    occurrence_cursor = {
+        number: 0
+        for number
+        in parsed_indexes_by_number
+    }
+
+    def question_occurrence(
+        number,
+    ):
+
+        indexes = (
+            parsed_indexes_by_number.get(
+                number,
+                [],
+            )
+        )
+
+        cursor = occurrence_cursor.get(
+            number,
+            0,
+        )
+
+        if cursor >= len(
+            indexes
+        ):
+            return None
+
+        source_index = indexes[
+            cursor
+        ]
+
+        occurrence_cursor[
+            number
+        ] = cursor + 1
+
+        return source_index
 
     parsed_numbers = set()
 
@@ -553,10 +638,17 @@ def _question_starts(
 
         if number is not None:
 
+            source_index = (
+                question_occurrence(
+                    number
+                )
+            )
+
             starts.append(
                 (
                     index,
                     number,
+                    source_index,
                 )
             )
 
@@ -707,10 +799,17 @@ def _question_starts(
         ):
             continue
 
+        source_index = (
+            question_occurrence(
+                numbered_number
+            )
+        )
+
         starts.append(
             (
                 index,
                 numbered_number,
+                source_index,
             )
         )
 
@@ -910,6 +1009,7 @@ def _question_spans(
     for position, (
         start_index,
         question_number,
+        source_index,
     ) in enumerate(
         starts
     ):
@@ -1279,7 +1379,7 @@ def _question_spans(
             consumed[
                 index
             ] = (
-                question_number
+                source_index
             )
 
     return consumed
@@ -1336,9 +1436,19 @@ def _make_question(question):
         "number"
     )
 
+    export_number = question.get(
+        "export_number"
+    )
+
+    identity_number = (
+        export_number
+        if export_number is not None
+        else number
+    )
+
     return DocumentItem(
         id=_question_id(
-            number
+            identity_number
         ),
         type="question",
         title=(
@@ -1393,6 +1503,7 @@ def _make_text_block(
 def _make_stimulus(
     stimulus,
     content,
+    child_question_ids=None,
 ):
     numbers = stimulus.get(
         "question_numbers",
@@ -1409,13 +1520,10 @@ def _make_stimulus(
             or "Shared content"
         ),
         content=content,
-        child_question_ids=[
-            _question_id(
-                number
-            )
-            for number
-            in numbers
-        ],
+        child_question_ids=list(
+            child_question_ids
+            or []
+        ),
         metadata={
             "confidence": "high",
             "source": (
@@ -1723,10 +1831,22 @@ def build_rich_document(
         [],
     )
 
-    questions = parsed.get(
-        "questions",
-        [],
-    )
+
+    # =====================================================
+    # QUESTION IDENTITY
+    # =====================================================
+
+    for source_index, question in enumerate(
+        questions
+    ):
+
+        question[
+            "source_index"
+        ] = source_index
+
+        question[
+            "export_number"
+        ] = source_index + 1
 
     questions_by_number = {
         question["number"]:
@@ -1734,6 +1854,40 @@ def build_rich_document(
         for question
         in questions
     }
+
+    questions_by_source_index = {
+        question["source_index"]:
+        question
+        for question
+        in questions
+    }
+
+    question_ids_by_stimulus = {}
+
+    for question in questions:
+
+        parent_id = question.get(
+            "parent_stimulus"
+        )
+
+        if not parent_id:
+            continue
+
+        export_number = question.get(
+            "export_number"
+        )
+
+        if export_number is None:
+            continue
+
+        question_ids_by_stimulus.setdefault(
+            parent_id,
+            [],
+        ).append(
+            _question_id(
+                export_number
+            )
+        )
 
     (
         stimuli_by_id,
@@ -1750,8 +1904,15 @@ def build_rich_document(
     )
 
     question_start_positions = {
-        index: number
-        for index, number
+        index: (
+            number,
+            source_index,
+        )
+        for (
+            index,
+            number,
+            source_index,
+        )
         in _question_starts(
             blocks,
             parsed=parsed,
@@ -1856,6 +2017,10 @@ def build_rich_document(
                         list(
                             stimulus_content
                         ),
+                        question_ids_by_stimulus.get(
+                            stimulus.get("id"),
+                            [],
+                        ),
                     )
                 )
 
@@ -1913,18 +2078,31 @@ def build_rich_document(
         # QUESTION START
         # -------------------------------------------------
 
-        question_number = (
+        question_start = (
             question_start_positions.get(
                 index
             )
         )
 
-        if question_number is not None:
+        if question_start is not None:
+
+            (
+                question_number,
+                source_index,
+            ) = question_start
+
+            question = (
+                questions_by_source_index.get(
+                    source_index
+                )
+            )
 
             parent_id = (
-                stimulus_for_question.get(
-                    question_number
+                question.get(
+                    "parent_stimulus"
                 )
+                if question
+                else None
             )
 
             # ---------------------------------------------
@@ -2043,6 +2221,10 @@ def build_rich_document(
                                 list(
                                     stimulus_content
                                 ),
+                                    question_ids_by_stimulus.get(
+                                        expected.get("id"),
+                                        [],
+                                ),
                             )
                         )
 
@@ -2092,14 +2274,12 @@ def build_rich_document(
             # ---------------------------------------------
 
             if (
-                question_number
+                source_index
                 not in emitted_questions
             ):
 
                 question = (
-                    questions_by_number.get(
-                        question_number
-                    )
+                    questions_by_source_index.get(source_index)
                 )
 
                 if question:
@@ -2111,7 +2291,7 @@ def build_rich_document(
                     )
 
                     emitted_questions.add(
-                        question_number
+                        source_index
                     )
 
             # ---------------------------------------------
@@ -2126,7 +2306,7 @@ def build_rich_document(
                 and consumed_question_blocks.get(
                     index
                 )
-                == question_number
+                == source_index
             ):
                 index += 1
 
@@ -2191,7 +2371,11 @@ def build_rich_document(
             "number"
         )
 
-        if number in emitted_questions:
+        source_index = question.get(
+            "source_index"
+        )
+
+        if source_index in emitted_questions:
             continue
 
         document.add_item(
@@ -2201,13 +2385,17 @@ def build_rich_document(
         )
 
         emitted_questions.add(
-            number
+            source_index
         )
 
         document.warnings.append(
-            f"Question {number} was parsed "
-            "but its exact source position "
-            "could not be recovered."
+            (
+                f"Source Question {number} "
+                f"(export Question "
+                f"{question.get('export_number')}) "
+                "was parsed but its exact source "
+                "position could not be recovered."
+            )
         )
 
     # =====================================================
@@ -2259,6 +2447,10 @@ def build_rich_document(
             _make_stimulus(
                 stimulus,
                 content,
+                question_ids_by_stimulus.get(
+                    stimulus.get("id"),
+                    [],
+               ),
             )
         )
 

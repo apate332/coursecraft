@@ -2543,6 +2543,104 @@ def _build_stimuli(blocks):
         consumed,
     )
 
+def _assign_stimuli_by_occurrence(
+    questions,
+    stimuli,
+):
+    """
+    Associate shared stimuli with question occurrences
+    rather than treating source question numbers as
+    globally unique.
+
+    Each stimulus consumes the next matching unanswered
+    question occurrence for each declared source number.
+    """
+
+    next_search_index = 0
+
+    for stimulus in stimuli:
+
+        stimulus_id = stimulus.get(
+            "id"
+        )
+
+        numbers = list(
+            stimulus.get(
+                "question_numbers",
+                [],
+            )
+        )
+
+        if (
+            not stimulus_id
+            or not numbers
+        ):
+            continue
+
+        matched_indexes = []
+
+        search_from = next_search_index
+
+        for expected_number in numbers:
+
+            match_index = None
+
+            for index in range(
+                search_from,
+                len(questions),
+            ):
+
+                question = questions[
+                    index
+                ]
+
+                if (
+                    question.get(
+                        "parent_stimulus"
+                    )
+                    is not None
+                ):
+                    continue
+
+                if (
+                    question.get(
+                        "number"
+                    )
+                    != expected_number
+                ):
+                    continue
+
+                match_index = index
+                break
+
+            if match_index is None:
+                matched_indexes = []
+                break
+
+            matched_indexes.append(
+                match_index
+            )
+
+            search_from = (
+                match_index + 1
+            )
+
+        if not matched_indexes:
+            continue
+
+        for index in matched_indexes:
+
+            questions[
+                index
+            ][
+                "parent_stimulus"
+            ] = stimulus_id
+
+        next_search_index = (
+            matched_indexes[-1]
+            + 1
+        )
+
 # =========================================================
 # PARSER
 # =========================================================
@@ -2991,11 +3089,7 @@ def parse_structured_document(
 
             current[
                 "parent_stimulus"
-            ] = (
-                stimulus_by_question.get(
-                    number
-                )
-            )
+            ] = None
 
             prompt_text = (
                 numbered_question_match.group(
@@ -3041,11 +3135,7 @@ def parse_structured_document(
 
             current[
                 "parent_stimulus"
-            ] = (
-                stimulus_by_question.get(
-                    number
-                )
-            )
+            ] = None
 
             # =============================================
             # QUESTION TEXT IN SAME SOURCE BLOCK
@@ -3836,88 +3926,6 @@ def parse_structured_document(
                 continue
 
         # =================================================
-        # FEEDBACK END BEFORE DOCUMENT SECTION
-        # =================================================
-        #
-        # A normal paragraph immediately before a strong
-        # document section boundary belongs to document
-        # flow rather than to the preceding question's
-        # feedback.
-        #
-        # Example:
-        #
-        #     Feedback explanation...
-        #     Now that you have considered...
-        #     Step 2: ...
-        #
-        # The transition paragraph belongs with the next
-        # document section, not with General Feedback.
-        # =================================================
-
-        if current.get(
-            "_collecting_feedback"
-        ):
-
-            next_block = None
-
-            if (
-                index + 1
-                < len(blocks)
-            ):
-
-                next_block = (
-                    blocks[
-                        index + 1
-                    ]
-                )
-
-            next_text = ""
-
-            if next_block is not None:
-
-                next_text = str(
-                    next_block.get(
-                        "text",
-                        "",
-                    )
-                    or ""
-                ).strip()
-
-            next_is_section_boundary = bool(
-                next_text
-                and SECTION_BOUNDARY_RE.match(
-                    next_text
-                )
-            )
-
-            if (
-                block_type == "paragraph"
-                and next_is_section_boundary
-            ):
-
-                finished = (
-                    _finalize_question(
-                        current
-                    )
-                )
-
-                if finished:
-
-                    questions.append(
-                        finished
-                    )
-
-                current = None
-
-                content_blocks.append(
-                    _content_block(
-                        block
-                    )
-                )
-
-                continue
-
-        # =================================================
         # FEEDBACK END BEFORE FUTURE QUESTION CONTENT
         # =================================================
         #
@@ -4275,6 +4283,45 @@ def parse_structured_document(
                 continue
 
         # -------------------------------------------------
+        # FEEDBACK CONTENT
+        # -------------------------------------------------
+        #
+        # Once Feedback:, Explanation:, or Rationale:
+        # begins, ordinary text belongs to General Feedback
+        # rather than to the question prompt.
+        # -------------------------------------------------
+
+        if current.get(
+            "_collecting_feedback",
+            False,
+        ):
+
+            existing_feedback = (
+                current.get(
+                    "feedback"
+                )
+                or ""
+            )
+
+            if existing_feedback:
+
+                current[
+                    "feedback"
+                ] = (
+                    existing_feedback
+                    + "\n\n"
+                    + text
+                )
+
+            else:
+
+                current[
+                    "feedback"
+                ] = text
+
+            continue
+
+        # -------------------------------------------------
         # NORMAL QUESTION CONTENT
         # -------------------------------------------------
 
@@ -4299,6 +4346,20 @@ def parse_structured_document(
         questions.append(
             finished
         )
+
+    # =====================================================
+    # OCCURRENCE-AWARE STIMULUS OWNERSHIP
+    # =====================================================
+    #
+    # Source question numbering may restart in later
+    # sections. Associate each stimulus with the next
+    # matching question occurrences in document order.
+    # =====================================================
+
+    _assign_stimuli_by_occurrence(
+        questions,
+        stimuli,
+    )
 
     # =====================================================
     # REMOVE BROKEN STIMULUS QUESTION REFERENCES

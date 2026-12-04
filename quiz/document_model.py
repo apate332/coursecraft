@@ -801,21 +801,33 @@ def validate_document_model(
                 )
             )
 
+            export_number = (
+                item.question.get(
+                    "export_number"
+                )
+            )
+
+            identity_number = (
+                export_number
+                if export_number is not None
+                else question_number
+            )
+
             if (
-                question_number
+                identity_number
                 is not None
             ):
 
                 if (
-                    question_number
+                    identity_number
                     in question_number_ids
                 ):
 
                     errors.append(
                         (
-                            "Duplicate question number "
-                            f"{question_number}: "
-                            f"{question_number_ids[question_number]} "
+                            "Duplicate canonical question "
+                            f"number {identity_number}: "
+                            f"{question_number_ids[identity_number]} "
                             f"and {item_id}."
                         )
                     )
@@ -823,7 +835,7 @@ def validate_document_model(
                 else:
 
                     question_number_ids[
-                        question_number
+                        identity_number
                     ] = item_id
 
             question_type = (
