@@ -415,7 +415,11 @@ def validate_document_model(
     question_ids = set()
     stimulus_ids = set()
 
-    question_number_ids = {}
+    # Source-visible question numbers are presentation metadata.
+    # They are intentionally allowed to repeat across objectives,
+    # steps, and sections. DocumentItem.id is the canonical
+    # CourseCraft identity for a question.
+    source_question_numbers = {}
 
     # =====================================================
     # CONTENT VALIDATION HELPER
@@ -734,6 +738,15 @@ def validate_document_model(
 
             continue
 
+        # Preserve the item's position in the canonical
+        # document sequence. This order is independent of
+        # source-visible question, figure, objective, or
+        # step numbering.
+        item.metadata.setdefault(
+            "source_order",
+            item_index,
+        )
+
         item_id = str(
             item.id
             or ""
@@ -795,48 +808,41 @@ def validate_document_model(
                 item_id
             )
 
+            # ---------------------------------------------
+            # SOURCE QUESTION NUMBER
+            # ---------------------------------------------
+            #
+            # Visible question numbers belong to the source
+            # document and may restart in each objective,
+            # step, or section.
+            #
+            # DocumentItem.id is the canonical CourseCraft
+            # identity. The visible number is retained only
+            # as source metadata for traceability.
+
             question_number = (
                 item.question.get(
                     "number"
                 )
             )
 
-            export_number = (
-                item.question.get(
-                    "export_number"
+            if question_number is not None:
+
+                source_number = str(
+                    question_number
+                ).strip()
+
+                item.metadata.setdefault(
+                    "source_question_number",
+                    source_number,
                 )
-            )
 
-            identity_number = (
-                export_number
-                if export_number is not None
-                else question_number
-            )
-
-            if (
-                identity_number
-                is not None
-            ):
-
-                if (
-                    identity_number
-                    in question_number_ids
-                ):
-
-                    errors.append(
-                        (
-                            "Duplicate canonical question "
-                            f"number {identity_number}: "
-                            f"{question_number_ids[identity_number]} "
-                            f"and {item_id}."
-                        )
-                    )
-
-                else:
-
-                    question_number_ids[
-                        identity_number
-                    ] = item_id
+                source_question_numbers.setdefault(
+                    source_number,
+                    [],
+                ).append(
+                    item_id
+                )
 
             question_type = (
                 normalize_question_type(

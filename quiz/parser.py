@@ -1,7 +1,6 @@
 import re
 from html import escape
 
-
 from quiz.question_types import (
     MULTIPLE_CHOICE,
     MULTIPLE_ANSWER,
@@ -105,8 +104,9 @@ POINTS_ONLY_RE = re.compile(
 
 FEEDBACK_RE = re.compile(
     r"^(?:Feedback|Explanation|Rationale)"
-    r"\s*:\s*(.*)$",
-    re.IGNORECASE,
+    r"(?:[ \t]*:[ \t]*|[ \t]*\n[ \t]*|[ \t]*$)"
+    r"(.*)$",
+    re.IGNORECASE | re.DOTALL,
 )
 
 CORRECT_ANSWER_RE = re.compile(
@@ -231,6 +231,11 @@ MULTIPLE_ANSWER_HINT_RE = re.compile(
 
 ESSAY_HINT_RE = re.compile(
     r"\b("
+    r"essay\s+answer|"
+    r"essay\s+response|"
+    r"open\s+response|"
+    r"open[-\s]?ended|"
+    r"written\s+response|"
     r"explain|"
     r"describe|"
     r"discuss|"
@@ -246,6 +251,19 @@ ESSAY_HINT_RE = re.compile(
     r"write your response|"
     r"in your own words"
     r")\b",
+    re.IGNORECASE,
+)
+
+EXPLICIT_ESSAY_MARKER_RE = re.compile(
+    r"[\[\(\{]\s*"
+    r"(?:"
+    r"essay\s+answer|"
+    r"essay\s+response|"
+    r"open\s+response|"
+    r"open[-\s]?ended|"
+    r"written\s+response"
+    r")"
+    r"\s*[\]\)\}]",
     re.IGNORECASE,
 )
 
@@ -485,12 +503,60 @@ def _content_block(block):
 
         return {
             "type": block_type,
+
+            # Preserve the original extracted block identity
+            # through parser normalization. This allows
+            # CourseCraft to distinguish repeated source
+            # content that has identical visible text/URLs.
+            "source_index": block.get(
+                "index"
+            ),
+
             "text": block.get(
                 "text",
                 "",
             ),
+
             "level": block.get(
                 "level"
+            ),
+
+            # Preserve the original Word paragraph style.
+            # This is structural source metadata used for
+            # DSL heading, feedback, and accessibility
+            # validation.
+            "style": block.get(
+                "style",
+                "",
+            ),
+
+            # Preserve Word run-level formatting so later
+            # stages can render source formatting faithfully
+            # instead of reconstructing it from plain text.
+            "runs": list(
+                block.get(
+                    "runs",
+                    [],
+                )
+                or []
+            ),
+
+            # Preserve source hyperlinks independently
+            # from their provider or destination type.
+            "hyperlinks": list(
+                block.get(
+                    "hyperlinks",
+                    [],
+                )
+                or []
+            ),
+
+            "inline_content": list(
+                block.get(
+                    "inline_content",
+                    [],
+                )
+                or []
             ),
         }
 
@@ -501,6 +567,55 @@ def _content_block(block):
 
             "id": block.get(
                 "id"
+            ),
+
+            # ---------------------------------------------
+            # WORD VISUAL REPRESENTATION
+            # ---------------------------------------------
+
+            "visual_type": block.get(
+                "visual_type",
+                "picture",
+            ),
+
+            "requires_render": block.get(
+                "requires_render",
+                False,
+            ),
+
+            "drawing_xml": block.get(
+                "drawing_xml"
+            ),
+
+            # ---------------------------------------------
+            # WORD FALLBACK REPRESENTATION
+            # ---------------------------------------------
+
+            "has_placeholder_fallback": (
+                block.get(
+                    "has_placeholder_fallback",
+                    False,
+                )
+            ),
+
+            "fallback_relationship_id": block.get(
+                "fallback_relationship_id"
+            ),
+
+            "fallback_filename": block.get(
+                "fallback_filename"
+            ),
+
+            "fallback_content_type": block.get(
+                "fallback_content_type"
+            ),
+
+            "fallback_pixel_width": block.get(
+                "fallback_pixel_width"
+            ),
+
+            "fallback_pixel_height": block.get(
+                "fallback_pixel_height"
             ),
 
             "filename": block.get(
@@ -537,6 +652,25 @@ def _content_block(block):
 
             "height_inches": block.get(
                 "height_inches"
+            ),
+
+            # ---------------------------------------------
+            # INTRINSIC IMAGE / SOURCE INTEGRITY
+            # ---------------------------------------------
+
+            "pixel_width": block.get(
+                "pixel_width"
+            ),
+
+            "pixel_height": block.get(
+                "pixel_height"
+            ),
+
+            "suspicious_placeholder": (
+                block.get(
+                    "suspicious_placeholder",
+                    False,
+                )
             ),
 
             "alignment": block.get(
@@ -704,6 +838,333 @@ def _is_choice_description(
         + " "
     )
 
+def _is_equation_punctuation_companion(
+    block,
+    next_block,
+):
+    """
+    Return True when Word extracted punctuation from the
+    same paragraph as an adjacent OMML equation.
+
+    Word may represent:
+
+        <equation>,
+
+    as two extracted blocks sharing one source index:
+
+        heading/paragraph: ","
+        math:              <equation>
+
+    The punctuation must not become a standalone Canvas
+    paragraph or heading.
+    """
+
+    if next_block is None:
+        return False
+
+    text = str(
+        block.get("text")
+        or ""
+    ).strip()
+
+    if text not in {
+        ",",
+        ".",
+        ";",
+        ":",
+    }:
+        return False
+
+    if (
+        next_block.get("type")
+        != "math"
+    ):
+        return False
+
+    source_index = block.get(
+        "index"
+    )
+
+    next_source_index = (
+        next_block.get(
+            "index"
+        )
+    )
+
+    return (
+        source_index is not None
+        and source_index
+        == next_source_index
+    )
+
+
+def _previous_meaningful_block(
+    blocks,
+    index,
+):
+    """
+    Return the previous meaningful source block before
+    ``index``.
+
+    This is the backward-looking companion to
+    ``_next_meaningful_block``.
+
+    Punctuation-only equation companions are skipped so
+    structural ownership decisions are based on meaningful
+    source content rather than Word/OMML artifacts.
+    """
+
+    previous_index = index - 1
+
+    while previous_index >= 0:
+
+        candidate = blocks[
+            previous_index
+        ]
+
+        following = (
+            blocks[previous_index + 1]
+            if previous_index + 1 < len(blocks)
+            else None
+        )
+
+        if _is_equation_punctuation_companion(
+            candidate,
+            following,
+        ):
+            previous_index -= 1
+            continue
+
+        return candidate
+
+    return None
+
+
+def _starts_standalone_structural_group(
+    block,
+    next_block,
+):
+    """
+    Return True when the current source block begins a new
+    standalone rich-content group rather than continuing the
+    semantic region that precedes it.
+
+    Initial supported structures:
+
+        Figure N
+        <image>
+
+        Table N
+        <table>
+
+    This is intentionally structural. It does not classify
+    arbitrary images/tables as boundaries, because rich media
+    may legitimately occur inside question prompts, choices,
+    and feedback.
+    """
+
+    if not isinstance(
+        block,
+        dict,
+    ):
+        return False
+
+    if not isinstance(
+        next_block,
+        dict,
+    ):
+        return False
+
+    text = str(
+        block.get(
+            "text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    next_type = str(
+        next_block.get(
+            "type",
+            "",
+        )
+        or ""
+    ).strip().lower()
+
+    # -----------------------------------------------------
+    # STANDALONE FIGURE GROUP
+    # -----------------------------------------------------
+
+    if (
+        re.match(
+            r"^Figure\s+\d+\s*$",
+            text,
+            re.IGNORECASE,
+        )
+        and next_type == "image"
+    ):
+        return True
+
+    # -----------------------------------------------------
+    # STANDALONE TABLE GROUP
+    # -----------------------------------------------------
+
+    if (
+        re.match(
+            r"^Table\s+\d+(?:\.|\s|$)",
+            text,
+            re.IGNORECASE,
+        )
+        and next_type == "table"
+    ):
+        return True
+
+    return False
+
+
+def _next_meaningful_block(
+    blocks,
+    index,
+):
+    """
+    Return the next source block after ``index`` while
+    ignoring punctuation-only companions that Word stores
+    beside an OMML equation.
+
+    Example:
+
+        paragraph: "which simplifies to become"
+        heading:   "."
+        math:      <equation>
+
+    should treat the math block as the next meaningful
+    structural block.
+    """
+
+    next_index = index + 1
+
+    while next_index < len(blocks):
+
+        candidate = blocks[
+            next_index
+        ]
+
+        following = (
+            blocks[next_index + 1]
+            if next_index + 1 < len(blocks)
+            else None
+        )
+
+        if _is_equation_punctuation_companion(
+            candidate,
+            following,
+        ):
+            next_index += 1
+            continue
+
+        return candidate
+
+    return None
+
+
+def _parse_numeric_answer_value(
+    raw,
+):
+    """
+    Parse a source-authored numeric answer conservatively.
+
+    Supported examples:
+
+        363000
+        363,000
+        -12.5
+        +4.2
+        1.25e-3
+        7,260,000 J
+        2.42 J/g
+        20 °C
+
+    Thousands separators and a simple trailing unit are
+    permitted.
+
+    Returns None when the source cannot be interpreted as
+    one unambiguous numeric value.
+    """
+
+    if raw is None:
+        return None
+
+    value = str(
+        raw
+    ).strip()
+
+    if not value:
+        return None
+
+    value = (
+        value
+        .replace("−", "-")
+        .replace("–", "-")
+    )
+
+    match = re.fullmatch(
+        r"""
+        \s*
+        (
+            [+-]?
+            (?:
+                \d{1,3}
+                (?:,\d{3})+
+                |
+                \d+
+            )
+            (?:\.\d+)?
+            (?:[eE][+-]?\d+)?
+        )
+        (?:
+            \s+
+            (?:
+                %
+                |
+                °[A-Za-z]+
+                |
+                [A-Za-zµμ]+
+                (?:
+                    [/\-·*^]
+                    [A-Za-z0-9°µμ]+
+                )*
+            )
+        )?
+        \s*
+        """,
+        value,
+        re.VERBOSE,
+    )
+
+    if not match:
+        return None
+
+    numeric_text = (
+        match.group(1)
+        .replace(",", "")
+    )
+
+    try:
+
+        number = float(
+            numeric_text
+        )
+
+    except ValueError:
+        return None
+
+    return (
+        int(number)
+        if number.is_integer()
+        else number
+    )
+
+
 # =========================================================
 # QUESTION MODEL
 # =========================================================
@@ -729,6 +1190,13 @@ def _new_question(number):
         "feedback_parts": [],
 
         "_collecting_feedback": False,
+
+        # True only when this source document continues
+        # feedback content using Heading 5 after the initial
+        # Feedback marker. This supports legacy/current DSL
+        # documents without requiring future documents to
+        # format all feedback body text as headings.
+        "_feedback_uses_heading_style": False,
 
         "numeric_answer": None,
         "numeric_tolerance": None,
@@ -1330,6 +1798,37 @@ def _infer_question_type(
         )
 
         return FILL_IN_BLANK
+
+    # =====================================================
+    # EXPLICIT ESSAY / OPEN RESPONSE MARKER
+    # =====================================================
+    #
+    # Explicit source declarations such as:
+    #
+    #     [ESSAY ANSWER]
+    #     [OPEN RESPONSE]
+    #
+    # are stronger evidence than nearby Word-list
+    # formatting. This prevents instructional/help lists
+    # from being misclassified as answer choices.
+    # =====================================================
+
+    if (
+        prompt
+        and EXPLICIT_ESSAY_MARKER_RE.search(
+            prompt
+        )
+    ):
+
+        question[
+            "type_source"
+        ] = "explicit_essay_marker"
+
+        question[
+            "confidence"
+        ] = "high"
+
+        return ESSAY
 
     # =====================================================
     # SELECTED RESPONSE
@@ -2066,6 +2565,11 @@ def _finalize_question(
 
     question.pop(
         "_collecting_feedback",
+        None,
+    )
+
+    question.pop(
+        "_feedback_uses_heading_style",
         None,
     )
 
@@ -2911,6 +3415,30 @@ def parse_structured_document(
         if not text:
             continue
 
+        # -------------------------------------------------
+        # WORD EQUATION PUNCTUATION COMPANION
+        # -------------------------------------------------
+        #
+        # Word may extract punctuation surrounding an OMML
+        # equation as a separate text block with the same
+        # source index as the following math block.
+        #
+        # Do not emit that punctuation as its own Canvas
+        # paragraph/heading.
+        # -------------------------------------------------
+
+        next_block = (
+            blocks[index + 1]
+            if index + 1 < len(blocks)
+            else None
+        )
+
+        if _is_equation_punctuation_companion(
+            block,
+            next_block,
+        ):
+            continue
+
         # Don't duplicate title.
 
         # =================================================
@@ -2988,7 +3516,58 @@ def parse_structured_document(
         numbered_question_match = re.match(
             r"^\s*(\d+)\.\s+(.+)$",
             text,
+            re.DOTALL,
         )
+
+        # -------------------------------------------------
+        # EMBEDDED NUMBERED QUESTION
+        # -------------------------------------------------
+        #
+        # Word sometimes stores an instruction and the first
+        # numbered question in the SAME paragraph:
+        #
+        #     Use Figure 3 to answer questions 1 through 3.
+        #
+        #     1. Based on Figure 3, which statements...
+        #
+        # Preserve the instructional prefix as ordinary
+        # document content while allowing the numbered
+        # question to enter the normal question parser.
+        # -------------------------------------------------
+
+        embedded_question_prefix = None
+
+        if numbered_question_match is None:
+
+            embedded_match = re.match(
+                r"^(.*?)\n+\s*(\d+)\.\s+(.+)$",
+                text,
+                re.DOTALL,
+            )
+
+            if embedded_match:
+
+                embedded_number = int(
+                    embedded_match.group(2)
+                )
+
+                if (
+                    embedded_number
+                    in declared_question_numbers
+                ):
+
+                    embedded_question_prefix = (
+                        embedded_match.group(1).strip()
+                    )
+
+                    numbered_question_match = re.match(
+                        r"^\s*(\d+)\.\s+(.+)$",
+                        (
+                            f"{embedded_match.group(2)}. "
+                            f"{embedded_match.group(3).strip()}"
+                        ),
+                        re.DOTALL,
+                    )
 
         is_declared_numbered_question = False
 
@@ -3075,6 +3654,25 @@ def parse_structured_document(
 
                 questions.append(
                     finished
+                )
+
+            # Preserve instructional text that shared
+            # the original Word paragraph with this question.
+            if embedded_question_prefix:
+
+                content_blocks.append(
+                    {
+                        "type": "paragraph",
+                        "text": embedded_question_prefix,
+                        "level": block.get(
+                            "level"
+                        ),
+                        "style": block.get(
+                            "style",
+                            "",
+                        ),
+                        "runs": [],
+                    }
                 )
 
             number = (
@@ -3225,6 +3823,43 @@ def parse_structured_document(
             continue
 
         # =================================================
+        # CONTINUED HEADING-STYLED FEEDBACK
+        # =================================================
+        #
+        # Some existing DSL documents use Heading 5 for the
+        # entire feedback region, not only the Feedback label.
+        #
+        # Example:
+        #
+        #     Heading 5  Feedback:
+        #     Heading 5  Answer: ...
+        #     Heading 5  explanation...
+        #     Normal     Nice work, scientist.
+        #
+        # Record that source pattern while feedback is active.
+        # A later transition back to a normal paragraph can
+        # then safely return the document to ordinary flow.
+        # =================================================
+
+        if (
+            current is not None
+            and current.get(
+                "_collecting_feedback",
+                False,
+            )
+            and block.get("type") == "heading"
+            and str(
+                block.get("style")
+                or ""
+            ).strip().lower()
+            == "heading 5"
+        ):
+
+            current[
+                "_feedback_uses_heading_style"
+            ] = True
+
+        # =================================================
         # DOCUMENT SECTION BOUNDARY
         # =================================================
         #
@@ -3260,14 +3895,45 @@ def parse_structured_document(
             )
         )
 
+        block_style = str(
+            block.get(
+                "style"
+            )
+            or ""
+        ).strip()
+
+        heading_level_match = re.match(
+            r"^Heading\s+(\d+)$",
+            block_style,
+            re.IGNORECASE,
+        )
+
+        heading_level = (
+            int(
+                heading_level_match.group(
+                    1
+                )
+            )
+            if heading_level_match
+            else None
+        )
+
+        is_major_heading = (
+            block_type == "heading"
+            and heading_level is not None
+            and heading_level <= 2
+        )
+
         is_heading_boundary = (
-            block_type
-            == "heading"
-            and not (
-                current is not None
-                and current.get(
-                    "_collecting_feedback",
-                    False,
+            block_type == "heading"
+            and (
+                is_major_heading
+                or not (
+                    current is not None
+                    and current.get(
+                        "_collecting_feedback",
+                        False,
+                    )
                 )
             )
         )
@@ -3290,10 +3956,49 @@ def parse_structured_document(
             )
         )
 
+        # -------------------------------------------------
+        # STANDALONE RICH-CONTENT GROUP
+        # -------------------------------------------------
+        #
+        # A figure/table label followed by its corresponding
+        # rich media begins a new document-level structural
+        # group. This boundary remains meaningful even while
+        # feedback collection is active.
+        #
+        # Example:
+        #
+        #     Feedback:
+        #     explanation...
+        #
+        #     Figure 6
+        #     <image>
+        #
+        # Figure 6 must not be swallowed into the preceding
+        # question's feedback.
+        #
+        # Conversely, an image already inside feedback is not
+        # itself a boundary.
+
+        next_structural_block = (
+            _next_meaningful_block(
+                blocks,
+                index,
+            )
+        )
+
+        starts_standalone_group = (
+            _starts_standalone_structural_group(
+                block,
+                next_structural_block,
+            )
+        )
+
         if (
             current is not None
             and (
                 is_strong_section_boundary
+                or is_major_heading
+                or starts_standalone_group
                 or (
                     not current.get(
                         "_collecting_feedback",
@@ -3493,37 +4198,96 @@ def parse_structured_document(
                 ).strip()
             )
 
+            # -------------------------------------------------
+            # DSL GENERAL FEEDBACK ANSWER LINE
+            # -------------------------------------------------
+            #
+            # When an Answer:/Answers: line appears inside an
+            # active Feedback region, it serves two purposes:
+            #
+            #   1. answer-key metadata for CourseCraft
+            #   2. authored General Feedback for Canvas
+            #
+            # Preserve the student-facing feedback line while
+            # continuing to process the answer normally below.
+            # The QTI renderer can later bold this first line
+            # according to DSL New Quizzes formatting rules.
+            # -------------------------------------------------
+
             if current.get(
-                "_numeric_metadata"
+                "_collecting_feedback",
+                False,
             ):
 
-                normalized_answer = (
-                    raw_answer
-                    .replace(
-                        "−",
-                        "-",
+                answer_feedback_line = (
+                    "Answer: "
+                    + raw_answer
+                )
+
+                existing_feedback = (
+                    current.get(
+                        "feedback"
                     )
-                    .replace(
-                        "–",
-                        "-",
+                    or ""
+                )
+
+                if existing_feedback:
+
+                    current[
+                        "feedback"
+                    ] = (
+                        existing_feedback
+                        + "\n\n"
+                        + answer_feedback_line
+                    )
+
+                else:
+
+                    current[
+                        "feedback"
+                    ] = (
+                        answer_feedback_line
+                    )
+
+                # Preserve the authored Answer:/Answers:
+                # block in the canonical ordered feedback
+                # stream as well. This allows QTI rendering
+                # to retain its exact position relative to
+                # explanatory text, images, tables, and math.
+                current[
+                    "feedback_parts"
+                ].append(
+                    _content_block(
+                        block
                     )
                 )
 
-                try:
+            is_numeric_question = (
+                current.get(
+                    "type"
+                )
+                == "numeric"
+                or current.get(
+                    "_numeric_metadata",
+                    False,
+                )
+            )
 
-                    value = float(
-                        normalized_answer
+            if is_numeric_question:
+
+                numeric_value = (
+                    _parse_numeric_answer_value(
+                        raw_answer
                     )
+                )
+
+                if numeric_value is not None:
 
                     current[
                         "numeric_answer"
-                    ] = (
-                        int(value)
-                        if value.is_integer()
-                        else value
-                    )
+                    ] = numeric_value
 
-                except ValueError:
+                else:
 
                     _append_review_reason(
                         current,
@@ -3900,7 +4664,15 @@ def parse_structured_document(
             text,
         )
 
-        if numbered_prompt_match:
+        if (
+            numbered_prompt_match
+            and not bool(
+                block.get(
+                    "is_list_item",
+                    False,
+                )
+            )
+        ):
 
             prompt_number = int(
                 numbered_prompt_match.group(1)
@@ -4231,7 +5003,11 @@ def parse_structured_document(
         # -------------------------------------------------
 
         if (
-            next_type
+            not current.get(
+                "_collecting_feedback",
+                False,
+            )
+            and next_type
             in {
                 "image",
                 "table",
@@ -4296,6 +5072,176 @@ def parse_structured_document(
             False,
         ):
 
+            block_type = (
+                block.get(
+                    "type"
+                )
+            )
+
+            block_style = str(
+                block.get(
+                    "style"
+                )
+                or ""
+            ).strip()
+
+            is_heading_5 = bool(
+                block_type == "heading"
+                and re.match(
+                    r"^Heading\\s+5$",
+                    block_style,
+                    re.IGNORECASE,
+                )
+            )
+
+            # -------------------------------------------------
+            # HEADING-STYLED FEEDBACK REGION
+            # -------------------------------------------------
+            #
+            # Some existing DSL curriculum documents style the
+            # entire feedback region as Heading 5:
+            #
+            #     Feedback:
+            #     Answer: ...
+            #     explanation...
+            #
+            # followed by normal instructional/closing prose.
+            #
+            # Once this pattern has been established, the first
+            # normal paragraph marks the return to ordinary
+            # document flow. Preserve that paragraph instead of
+            # swallowing it into General Feedback.
+            #
+            # This rule is intentionally conditional. Newer DSL
+            # documents may use Heading 5 only for "Feedback"
+            # and Normal style for the feedback body.
+            # -------------------------------------------------
+
+            previous_block = (
+                _previous_meaningful_block(
+                    blocks,
+                    index,
+                )
+            )
+
+            next_block = (
+                _next_meaningful_block(
+                    blocks,
+                    index,
+                )
+            )
+
+            # A normal paragraph may be semantically tied
+            # to rich feedback media even when Word does not
+            # style that paragraph as Heading 5.
+            #
+            # Common accessible-media structure:
+            #
+            #     Feedback:
+            #     Answer: Figure C
+            #     <image>
+            #     Figure C long description
+            #     <Heading 5 feedback explanation>
+            #
+            # Preserve the paragraph inside feedback when:
+            #
+            #   1. it directly introduces following media, or
+            #   2. it follows feedback media and the next
+            #      meaningful block continues the Heading-5
+            #      feedback region.
+            #
+            # This is structural and intentionally does not
+            # depend on phrases such as "long description".
+
+            next_is_rich_media = bool(
+                next_block is not None
+                and next_block.get("type")
+                in {
+                    "image",
+                    "table",
+                    "math",
+                }
+            )
+
+            previous_is_rich_media = bool(
+                previous_block is not None
+                and previous_block.get("type")
+                in {
+                    "image",
+                    "table",
+                    "math",
+                }
+            )
+
+            next_style = (
+                str(
+                    next_block.get(
+                        "style"
+                    )
+                    or ""
+                ).strip()
+                if next_block is not None
+                else ""
+            )
+
+            next_is_heading_5 = bool(
+                next_block is not None
+                and next_block.get("type")
+                == "heading"
+                and re.match(
+                    r"^Heading\s+5$",
+                    next_style,
+                    re.IGNORECASE,
+                )
+            )
+
+            paragraph_continues_feedback = bool(
+                block_type == "paragraph"
+                and (
+                    next_is_rich_media
+                    or (
+                        previous_is_rich_media
+                        and next_is_heading_5
+                    )
+                )
+            )
+
+            if (
+                current.get(
+                    "_feedback_uses_heading_style",
+                    False,
+                )
+                and block_type == "paragraph"
+                and not paragraph_continues_feedback
+            ):
+
+                finished = (
+                    _finalize_question(
+                        current
+                    )
+                )
+
+                if finished:
+                    questions.append(
+                        finished
+                    )
+
+                current = None
+
+                content_blocks.append(
+                    _content_block(
+                        block
+                    )
+                )
+
+                continue
+
+            if is_heading_5:
+
+                current[
+                    "_feedback_uses_heading_style"
+                ] = True
+
             existing_feedback = (
                 current.get(
                     "feedback"
@@ -4318,6 +5264,19 @@ def parse_structured_document(
                 current[
                     "feedback"
                 ] = text
+
+            # Preserve the complete Feedback region in
+            # source order. The plain ``feedback`` string
+            # remains available for backward compatibility,
+            # while ``feedback_parts`` becomes the canonical
+            # rich representation used by Canvas/QTI.
+            current[
+                "feedback_parts"
+            ].append(
+                _content_block(
+                    block
+                )
+            )
 
             continue
 

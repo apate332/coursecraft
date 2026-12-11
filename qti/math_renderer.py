@@ -51,7 +51,10 @@ def normalize_latex(latex):
 
     latex = str(latex).strip()
 
-    # Common function normalization.
+    # -----------------------------------------------------
+    # COMMON STRUCTURAL NORMALIZATION
+    # -----------------------------------------------------
+
     replacements = {
         r"\frac{sin(": r"\frac{\sin(",
         r"\frac{cos(": r"\frac{\cos(",
@@ -59,7 +62,65 @@ def normalize_latex(latex):
     }
 
     for old, new in replacements.items():
-        latex = latex.replace(old, new)
+        latex = latex.replace(
+            old,
+            new,
+        )
+
+    # -----------------------------------------------------
+    # UNICODE MATHEMATICAL OPERATORS
+    # -----------------------------------------------------
+    #
+    # Word / OMML conversion may preserve mathematical
+    # operators as Unicode characters rather than canonical
+    # LaTeX commands.
+    #
+    # Normalize representation only. Do not reinterpret the
+    # mathematical meaning of the source expression.
+    # -----------------------------------------------------
+
+    unicode_operators = {
+        "∙": r"\cdot",
+        "·": r"\cdot",
+        "×": r"\times",
+        "÷": r"\div",
+        "−": "-",
+        "≤": r"\le",
+        "≥": r"\ge",
+        "≠": r"\ne",
+        "≈": r"\approx",
+        "±": r"\pm",
+    }
+
+    for old, new in unicode_operators.items():
+        latex = latex.replace(
+            old,
+            new,
+        )
+
+    # -----------------------------------------------------
+    # NORMALIZE OPERATOR WHITESPACE
+    # -----------------------------------------------------
+    #
+    # Source Word equations may already contain spaces
+    # around Unicode operators. Replacing an operator with
+    # a LaTeX command can therefore create duplicate spaces:
+    #
+    #     A ∙ B
+    #
+    # becomes:
+    #
+    #     A \cdot  B
+    #
+    # Collapse whitespace after the canonical operator
+    # commands without otherwise rewriting the expression.
+    # -----------------------------------------------------
+
+    latex = re.sub(
+        r"(\\\\(?:cdot|times|div|le|ge|ne|approx|pm))\\s+",
+        r"\\1 ",
+        latex,
+    )
 
     return latex
 
@@ -144,6 +205,94 @@ def render_math_marker(math_id, math_lookup):
     )
 
 
+INLINE_LATEX_PATTERN = re.compile(
+    r"(\\\((.+?)\\\)|\\\[(.+?)\\\])",
+    re.DOTALL,
+)
+
+
+def render_embedded_latex(text):
+    """
+    Render literal LaTeX delimiters embedded in ordinary
+    source text.
+
+    Supports:
+
+        \\( ... \\)   inline math
+        \\[ ... \\]   display math
+
+    This complements CourseCraft {{MATH N}} markers and
+    allows rich document paragraphs, headings, feedback,
+    stimuli, and text blocks to preserve authored LaTeX.
+
+    The mathematical expression is delegated to
+    latex_to_canvas_html() so all CourseCraft math uses
+    the same Canvas representation.
+    """
+
+    if text is None:
+        return ""
+
+    text = str(text)
+
+    output = []
+    position = 0
+
+    for match in INLINE_LATEX_PATTERN.finditer(
+        text
+    ):
+
+        start, end = match.span()
+
+        if start > position:
+
+            output.append(
+                plain_text_to_html(
+                    text[
+                        position:start
+                    ]
+                )
+            )
+
+        latex = (
+            match.group(2)
+            if match.group(2) is not None
+            else match.group(3)
+        )
+
+        rendered = (
+            latex_to_canvas_html(
+                latex
+            )
+        )
+
+        if rendered:
+
+            output.append(
+                rendered
+            )
+
+        else:
+
+            output.append(
+                plain_text_to_html(
+                    match.group(0)
+                )
+            )
+
+        position = end
+
+    if position < len(text):
+
+        output.append(
+            plain_text_to_html(
+                text[position:]
+            )
+        )
+
+    return "".join(output)
+
+
 def render_text_with_math(
     text,
     question,
@@ -213,7 +362,7 @@ def render_text_with_math(
 
         else:
             output.append(
-                plain_text_to_html(
+                render_embedded_latex(
                     part
                 )
             )
@@ -333,6 +482,7 @@ def render_choice(
             media_registry=(
                 media_registry
             ),
+            inline_images=True,
         )
     )
 
@@ -344,7 +494,6 @@ def render_choice(
         + "\n"
         + rendered_content
     )
-
 
 def find_math_markers(text):
     """

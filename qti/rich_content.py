@@ -30,17 +30,44 @@ def _metadata(
         block,
         dict,
     ):
-        return {
-            "width_inches": block.get(
-                "width_inches"
-            ),
-            "height_inches": block.get(
-                "height_inches"
-            ),
-            "alignment": block.get(
-                "alignment"
-            ),
+        # Parser-normalized rich-content dictionaries store
+        # presentation/source metadata directly on the block.
+        #
+        # Preserve those fields generically so paragraph,
+        # heading, image, choice, and feedback rendering all
+        # see the same metadata contract as ContentBlock
+        # objects.
+        metadata = dict(
+            block.get(
+                "metadata",
+                {},
+            )
+            or {}
+        )
+
+        direct_fields = {
+            "width_inches",
+            "height_inches",
+            "pixel_width",
+            "pixel_height",
+            "suspicious_placeholder",
+            "alignment",
+            "source_index",
+            "runs",
+            "hyperlinks",
+            "inline_content",
         }
+
+        for name in direct_fields:
+
+            if name in block:
+                metadata[
+                    name
+                ] = block.get(
+                    name
+                )
+
+        return metadata
 
     value = getattr(
         block,
@@ -116,6 +143,189 @@ def _dimension(
 
 
 # =========================================================
+# INLINE CONTENT
+# =========================================================
+
+def _render_inline_content(
+    inline_content,
+    media_registry=None,
+):
+    """
+    Render source-ordered paragraph inline content.
+
+    Supported kinds:
+
+        text
+        link
+        image
+
+    Hyperlinks are rendered from their original Word
+    relationship destination. CourseCraft does not infer
+    or rewrite providers or URLs.
+
+    Missing/invalid link destinations fall back to visible
+    text so source content is never discarded.
+    """
+
+    if not inline_content:
+        return ""
+
+    from qti.math_renderer import (
+        render_embedded_latex,
+    )
+
+    parts = []
+
+    for item in inline_content:
+
+        if not isinstance(
+            item,
+            dict,
+        ):
+            continue
+
+        kind = str(
+            item.get(
+                "kind",
+                "text",
+            )
+            or "text"
+        ).strip().lower()
+
+        # ---------------------------------------------
+        # INLINE IMAGE
+        # ---------------------------------------------
+        #
+        # Images may have no visible text, so they must be
+        # handled before the text-empty fallback below.
+        #
+        # Reuse the normal rich-image renderer so inline
+        # icons receive the same asset resolution,
+        # dimensions, accessibility handling, placeholder
+        # protection, and MediaRegistry packaging as every
+        # other CourseCraft image.
+
+        if kind == "image":
+
+            if media_registry is None:
+
+                raise ValueError(
+                    "Inline rich image requires "
+                    "a MediaRegistry."
+                )
+
+            parts.append(
+                _image_html(
+                    item,
+                    media_registry,
+                    inline=True,
+                )
+            )
+
+            continue
+
+        source_text = str(
+            item.get(
+                "text",
+                "",
+            )
+            or ""
+        )
+
+        if not source_text:
+            continue
+
+        rendered_text = (
+            render_embedded_latex(
+                source_text
+            )
+        )
+
+        # ---------------------------------------------
+        # ORDINARY TEXT
+        # ---------------------------------------------
+
+        if kind == "text":
+
+            parts.append(
+                rendered_text
+            )
+
+            continue
+
+        # ---------------------------------------------
+        # HYPERLINK
+        # ---------------------------------------------
+
+        if kind == "link":
+
+            url = str(
+                item.get(
+                    "url",
+                    "",
+                )
+                or ""
+            ).strip()
+
+            anchor = str(
+                item.get(
+                    "anchor",
+                    "",
+                )
+                or ""
+            ).strip()
+
+            href = url
+
+            if (
+                not href
+                and anchor
+            ):
+                href = (
+                    "#"
+                    + anchor
+                )
+
+            if not href:
+
+                parts.append(
+                    rendered_text
+                )
+
+                continue
+
+            parts.append(
+                '<a href="'
+                + html.escape(
+                    href,
+                    quote=True,
+                )
+                + '">'
+                + rendered_text
+                + "</a>"
+            )
+
+            continue
+
+        # ---------------------------------------------
+        # UNKNOWN INLINE KIND
+        # ---------------------------------------------
+        #
+        # Preserve visible source content rather than
+        # dropping content CourseCraft does not yet
+        # understand.
+        # ---------------------------------------------
+
+        parts.append(
+            rendered_text
+        )
+
+    return "".join(
+        parts
+    )
+
+
+# =========================================================
 # TABLE
 # =========================================================
 
@@ -188,6 +398,7 @@ def _table_html(
 def _image_html(
     block,
     media_registry,
+    inline=False,
 ):
     if media_registry is None:
 
@@ -205,15 +416,95 @@ def _image_html(
         or ""
     ).strip()
 
-    if not filename:
+    asset_id = (
+        _value(
+            block,
+            "asset_id",
+            None,
+        )
+    )
+
+    if asset_id is None:
+
+        asset_id = (
+            _value(
+                block,
+                "id",
+                None,
+            )
+        )
+
+    if not filename and not asset_id:
 
         raise ValueError(
-            "Rich image block has no filename."
+            "Rich image block has no asset identity."
+        )
+
+    metadata = _metadata(
+        block
+    )
+
+    alt_text = str(
+        _value(
+            block,
+            "alt_text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    # -----------------------------------------------------
+    # SOURCE PLACEHOLDER
+    # -----------------------------------------------------
+    #
+    # Some DOCX files contain a tiny placeholder raster
+    # displayed by Word as though it were a substantial
+    # figure. The original visual pixels are not available
+    # in the package.
+    #
+    # Do not package that placeholder as a successful image.
+    # Preserve an accessible description instead.
+    # -----------------------------------------------------
+
+    if metadata.get(
+        "suspicious_placeholder",
+        False,
+    ):
+
+        fallback = (
+            "<strong>Source image unavailable.</strong>"
+        )
+
+        if alt_text:
+
+            fallback += (
+                " "
+                + html.escape(
+                    alt_text
+                )
+            )
+
+        if inline:
+
+            return (
+                '<span class="coursecraft-source-image-unavailable">'
+                + fallback
+                + "</span>"
+            )
+
+        return (
+            '<p class="coursecraft-source-image-unavailable">'
+            + fallback
+            + "</p>"
         )
 
     packaged = (
         media_registry.use(
-            filename=filename
+            asset_id=asset_id,
+            filename=(
+                filename
+                or None
+            ),
         )
     )
 
@@ -237,9 +528,6 @@ def _image_html(
         ),
     )
 
-    metadata = _metadata(
-        block
-    )
 
     width = _dimension(
         metadata.get(
@@ -299,8 +587,18 @@ def _image_html(
             ),
         )
 
-    # Paragraph alignment is more consistently preserved
-    # by Canvas than relying on image float rules.
+    # Inline media is used for images that belong inside
+    # another semantic unit, such as an answer choice,
+    # resource link, document icon, or video icon.
+    #
+    # Do not wrap these images in a paragraph because
+    # Canvas would place them on a separate line and create
+    # unnecessary vertical space.
+    if inline:
+        return image
+
+    # Block media such as figures and feedback diagrams
+    # retain paragraph alignment.
 
     return (
         '<p style="text-align: '
@@ -318,6 +616,7 @@ def _image_html(
 def render_content_block(
     block,
     media_registry=None,
+    inline_images=False,
 ):
     """
     Render one canonical ContentBlock into Canvas-safe HTML.
@@ -352,19 +651,54 @@ def render_content_block(
                 _value(block, "html", "")
             )
 
-        text = _escape_text(
-            _value(block, "text", "")
+        source_text = str(
+            _value(
+                block,
+                "text",
+                "",
+            )
+            or ""
         )
 
-        if not text:
+        if not source_text.strip():
             return ""
+
+        metadata = _metadata(
+            block
+        )
+
+        inline_content = (
+            metadata.get(
+                "inline_content",
+                [],
+            )
+            or []
+        )
+
+        if inline_content:
+
+            text = (
+                _render_inline_content(
+                    inline_content,
+                    media_registry=media_registry,
+                )
+            )
+
+        else:
+
+            from qti.math_renderer import (
+                render_embedded_latex,
+            )
+
+            text = (
+                render_embedded_latex(
+                    source_text
+                )
+            )
 
         return (
             "<p>"
-            + text.replace(
-                "\n",
-                "<br />"
-            )
+            + text
             + "</p>"
         )
 
@@ -374,12 +708,50 @@ def render_content_block(
 
     if kind == "heading":
 
-        text = _escape_text(
-            _value(block, "text", "")
+        source_text = str(
+            _value(
+                block,
+                "text",
+                "",
+            )
+            or ""
         )
 
-        if not text:
+        if not source_text.strip():
             return ""
+
+        metadata = _metadata(
+            block
+        )
+
+        inline_content = (
+            metadata.get(
+                "inline_content",
+                [],
+            )
+            or []
+        )
+
+        if inline_content:
+
+            text = (
+                _render_inline_content(
+                    inline_content,
+                    media_registry=media_registry,
+                )
+            )
+
+        else:
+
+            from qti.math_renderer import (
+                render_embedded_latex,
+            )
+
+            text = (
+                render_embedded_latex(
+                    source_text
+                )
+            )
 
         try:
 
@@ -422,6 +794,7 @@ def render_content_block(
         return _image_html(
             block,
             media_registry,
+            inline=inline_images,
         )
 
     # -----------------------------------------------------
@@ -452,17 +825,37 @@ def render_content_block(
         if not latex:
             return ""
 
-        # Keep canonical LaTeX available to Canvas rather
-        # than silently discarding the equation.
+        # -------------------------------------------------
+        # CANVAS MATH
+        # -------------------------------------------------
         #
-        # qti.math_renderer can later provide a richer
-        # Canvas equation representation.
+        # Rich document math uses the same Canvas equation
+        # representation as question prompts, choices, and
+        # feedback.
+        #
+        # Import locally to avoid a module-level circular
+        # dependency:
+        #
+        #     math_renderer -> rich_content
+        #     rich_content  -> math_renderer
+        # -------------------------------------------------
+
+        from qti.math_renderer import (
+            latex_to_canvas_html,
+        )
+
+        rendered_math = (
+            latex_to_canvas_html(
+                latex
+            )
+        )
+
+        if not rendered_math:
+            return ""
 
         return (
             '<p class="coursecraft-math">'
-            + _escape_text(
-                latex
-            )
+            + rendered_math
             + "</p>"
         )
 
@@ -489,6 +882,7 @@ def render_content_block(
 def render_content_blocks(
     blocks,
     media_registry=None,
+    inline_images=False,
 ):
     """
     Render an ordered list of canonical ContentBlocks.
@@ -502,6 +896,170 @@ def render_content_blocks(
         blocks
         or []
     ):
+
+        value = render_content_block(
+            block,
+            media_registry=(
+                media_registry
+            ),
+            inline_images=(
+                inline_images
+            ),
+        )
+
+        if value:
+            rendered.append(
+                value
+            )
+
+    return "\n".join(
+        rendered
+    )
+
+
+# =========================================================
+# GENERAL FEEDBACK CONTENT
+# =========================================================
+
+def render_feedback_content_blocks(
+    blocks,
+    media_registry=None,
+):
+    """
+    Render ordered General Feedback for Canvas.
+
+    DSL curriculum frequently uses Word Heading 5 as a
+    visual authoring style for the entire feedback region.
+    Those source headings are not semantic Canvas headings.
+
+    Canvas presentation rules:
+
+        Answer:/Answers: -> bold paragraph
+        feedback prose   -> normal paragraph
+        math             -> normal rich math rendering
+        images/tables    -> normal rich rendering
+
+    Source metadata remains unchanged.
+    """
+
+    rendered = []
+
+    for block in (
+        blocks
+        or []
+    ):
+
+        kind = str(
+            _value(
+                block,
+                "kind",
+                _value(
+                    block,
+                    "type",
+                    "",
+                ),
+            )
+            or ""
+        ).strip().lower()
+
+        # -------------------------------------------------
+        # FEEDBACK TEXT
+        # -------------------------------------------------
+
+        if kind in {
+            "paragraph",
+            "heading",
+        }:
+
+            source_text = str(
+                _value(
+                    block,
+                    "text",
+                    "",
+                )
+                or ""
+            )
+
+            if not source_text.strip():
+                continue
+
+            metadata = _metadata(
+                block
+            )
+
+            inline_content = (
+                metadata.get(
+                    "inline_content",
+                    [],
+                )
+                or []
+            )
+
+            if inline_content:
+
+                text = (
+                    _render_inline_content(
+                        inline_content,
+                        media_registry=media_registry,
+                    )
+                )
+
+            else:
+
+                # Import locally to preserve the existing
+                # rich_content <-> math_renderer dependency.
+                from qti.math_renderer import (
+                    render_embedded_latex,
+                )
+
+                text = (
+                    render_embedded_latex(
+                        source_text
+                    )
+                )
+
+            normalized = (
+                source_text
+                .strip()
+                .lower()
+            )
+
+            is_answer_line = (
+                normalized.startswith(
+                    "answer:"
+                )
+                or normalized.startswith(
+                    "answers:"
+                )
+                or normalized.startswith(
+                    "correct answer:"
+                )
+                or normalized.startswith(
+                    "correct answers:"
+                )
+            )
+
+            if is_answer_line:
+
+                rendered.append(
+                    "<p><strong>"
+                    + text
+                    + "</strong></p>"
+                )
+
+            else:
+
+                rendered.append(
+                    "<p>"
+                    + text
+                    + "</p>"
+                )
+
+            continue
+
+        # -------------------------------------------------
+        # RICH FEEDBACK CONTENT
+        # -------------------------------------------------
 
         value = render_content_block(
             block,

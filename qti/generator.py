@@ -4,6 +4,7 @@ import uuid
 
 from qti.rich_content import (
     render_content_blocks,
+    render_feedback_content_blocks,
 )
 
 from quiz.question_types import (
@@ -23,6 +24,7 @@ from quiz.question_types import (
 
 from qti.math_renderer import (
     render_prompt,
+    render_feedback,
     render_choice,
     validate_question_math,
 )
@@ -274,9 +276,30 @@ def resprocessing(
 def feedback_xml(
     identifier,
     text,
+    html_content=False,
 ):
+    """
+    Render Canvas-compatible item feedback.
+
+    Plain feedback text is XML-escaped.
+
+    CourseCraft-rendered HTML is preserved inside CDATA
+    so line breaks, math, images, tables, headings, and
+    other rich content remain intact.
+    """
+
     if not text:
         return ""
+
+    if html_content:
+
+        return f"""<itemfeedback ident="{identifier}">
+  <flow_mat>
+    <material>
+      <mattext texttype="text/html"><![CDATA[{text}]]></mattext>
+    </material>
+  </flow_mat>
+</itemfeedback>"""
 
     return f"""<itemfeedback ident="{identifier}">
   <flow_mat>
@@ -285,21 +308,6 @@ def feedback_xml(
     </material>
   </flow_mat>
 </itemfeedback>"""
-
-    rendered = (
-        render_feedback(
-            text
-        )
-    )
-
-    return f"""<itemfeedback ident="{identifier}">
-  <flow_mat>
-    <material>
-      <mattext texttype="text/html"><![CDATA[{rendered}]]></mattext>
-    </material>
-  </flow_mat>
-</itemfeedback>"""
-
 
 # =========================================================
 # NUMERIC RULES
@@ -1650,10 +1658,25 @@ def generate_item_xml(
         "type"
     ] = question_type
 
-    question_number = (
+    source_number = (
         question.get(
-            "number",
-            item_index + 1,
+            "number"
+        )
+    )
+
+    export_number = (
+        question.get(
+            "export_number"
+        )
+    )
+
+    question_number = (
+        export_number
+        if export_number is not None
+        else (
+            source_number
+            if source_number is not None
+            else item_index + 1
         )
     )
 
@@ -1948,6 +1971,31 @@ def generate_item_xml(
         )
     )
 
+        # -------------------------------------------------
+    # RENDER PLAIN GENERAL FEEDBACK
+    # -------------------------------------------------
+    #
+    # Convert ordinary feedback text into Canvas-ready
+    # HTML before QTI serialization. This preserves line
+    # breaks and resolves CourseCraft math markers.
+    # -------------------------------------------------
+
+    general_feedback_is_html = False
+
+    if feedback[
+        "general"
+    ]:
+
+        feedback[
+            "general"
+        ] = (
+            render_feedback(
+                question
+            )
+        )
+
+        general_feedback_is_html = True
+
     # -------------------------------------------------
     # RICH GENERAL FEEDBACK
     # -------------------------------------------------
@@ -1970,7 +2018,7 @@ def generate_item_xml(
     if source_feedback_parts:
 
         rendered_general_feedback = (
-            render_content_blocks(
+            render_feedback_content_blocks(
                 source_feedback_parts,
                 media_registry=(
                     media_registry
@@ -1985,6 +2033,8 @@ def generate_item_xml(
             ] = (
                 rendered_general_feedback
             )
+
+            general_feedback_is_html = True
 
             feedback[
                 "correct"
@@ -2017,6 +2067,9 @@ def generate_item_xml(
                 feedback[
                     "general"
                 ],
+                html_content=(
+                    general_feedback_is_html
+                ),
             )
         )
 

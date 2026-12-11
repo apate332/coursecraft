@@ -182,8 +182,49 @@ def _content_block(block):
                 "level"
             ),
             metadata={
-                "source_index": block.get(
-                    "index"
+                "source_index": (
+                    block.get(
+                        "source_index"
+                    )
+                    if block.get(
+                        "source_index"
+                    )
+                    is not None
+                    else block.get(
+                        "index"
+                    )
+                ),
+
+                # Preserve Word structural and run-level
+                # formatting for DSL validation and
+                # Canvas rich-content rendering.
+                "source_style": block.get(
+                    "style",
+                    "",
+                ),
+
+                "runs": list(
+                    block.get(
+                        "runs",
+                        [],
+                    )
+                    or []
+                ),
+
+                "hyperlinks": list(
+                    block.get(
+                        "hyperlinks",
+                        [],
+                    )
+                    or []
+                ),
+
+                "inline_content": list(
+                    block.get(
+                        "inline_content",
+                        [],
+                    )
+                    or []
                 ),
             },
         )
@@ -198,8 +239,49 @@ def _content_block(block):
             kind="paragraph",
             text=_text(block),
             metadata={
-                "source_index": block.get(
-                    "index"
+                "source_index": (
+                    block.get(
+                        "source_index"
+                    )
+                    if block.get(
+                        "source_index"
+                    )
+                    is not None
+                    else block.get(
+                        "index"
+                    )
+                ),
+
+                # Preserve Word structural and run-level
+                # formatting for DSL validation and
+                # Canvas rich-content rendering.
+                "source_style": block.get(
+                    "style",
+                    "",
+                ),
+
+                "runs": list(
+                    block.get(
+                        "runs",
+                        [],
+                    )
+                    or []
+                ),
+
+                "hyperlinks": list(
+                    block.get(
+                        "hyperlinks",
+                        [],
+                    )
+                    or []
+                ),
+
+                "inline_content": list(
+                    block.get(
+                        "inline_content",
+                        [],
+                    )
+                    or []
                 ),
             },
         )
@@ -250,6 +332,25 @@ def _content_block(block):
 
                 "height_inches": block.get(
                     "height_inches"
+                ),
+
+                # -----------------------------------------
+                # INTRINSIC IMAGE / SOURCE INTEGRITY
+                # -----------------------------------------
+
+                "pixel_width": block.get(
+                    "pixel_width"
+                ),
+
+                "pixel_height": block.get(
+                    "pixel_height"
+                ),
+
+                "suspicious_placeholder": (
+                    block.get(
+                        "suspicious_placeholder",
+                        False,
+                    )
                 ),
 
                 "alignment": block.get(
@@ -719,7 +820,57 @@ def _question_starts(
         numbered_match = re.match(
             r"^\s*(\d+)\.\s+(.+)$",
             text,
+            re.DOTALL,
         )
+
+        # ---------------------------------------------
+        # EMBEDDED NUMBERED QUESTION
+        # ---------------------------------------------
+        #
+        # Keep this synchronized with parser.py.
+        #
+        # Word may store instructional text and the first
+        # numbered question in the SAME paragraph:
+        #
+        #     Use Figure 3 to answer questions 1 through 3.
+        #
+        #     1. Based on Figure 3, which statements...
+        #
+        # The parser already recognizes this structure.
+        # The builder must recognize the same physical
+        # question start so occurrence identity does not
+        # shift when source numbering restarts later.
+        # ---------------------------------------------
+
+        if numbered_match is None:
+
+            embedded_match = re.match(
+                r"^(.*?)\n+\s*(\d+)\.\s+(.+)$",
+                text,
+                re.DOTALL,
+            )
+
+            if embedded_match:
+
+                embedded_number = int(
+                    embedded_match.group(
+                        2
+                    )
+                )
+
+                if (
+                    embedded_number
+                    in declared_question_numbers
+                ):
+
+                    numbered_match = re.match(
+                        r"^\s*(\d+)\.\s+(.+)$",
+                        (
+                            f"{embedded_match.group(2)}. "
+                            f"{embedded_match.group(3).strip()}"
+                        ),
+                        re.DOTALL,
+                    )
 
         if not numbered_match:
             continue
@@ -872,7 +1023,7 @@ def _is_feedback_marker(
     return bool(
         re.match(
             r"^(?:Feedback|Explanation|Rationale)"
-            r"\s*:",
+            r"(?:[ \\t]*:[ \\t]*|[ \\t]*\\n|[ \\t]*$)",
             text,
             re.IGNORECASE,
         )
@@ -1624,6 +1775,7 @@ def _find_matching_stimulus(
     pending_content,
     parsed,
     emitted_stimuli,
+    expected_stimulus_id=None,
 ):
     """
     Match pending instructional content to a parsed
@@ -1711,6 +1863,24 @@ def _find_matching_stimulus(
                 not stimulus_id
                 or stimulus_id
                 in emitted_stimuli
+            ):
+                continue
+
+            # The parser already associates each question
+            # occurrence with its canonical parent stimulus.
+            #
+            # Source-visible question numbers may restart in
+            # every objective or section, so they must not be
+            # used to choose among otherwise similar stimuli.
+            #
+            # When the current question declares an expected
+            # parent, consider only that stimulus. The visible
+            # question-number reference remains useful as a
+            # local structural confirmation.
+            if (
+                expected_stimulus_id is not None
+                and stimulus_id
+                != expected_stimulus_id
             ):
                 continue
 
@@ -2061,6 +2231,77 @@ def build_rich_document(
         pending_content = []
 
     # =====================================================
+    # INLINE-OWNED IMAGE OCCURRENCES
+    # =====================================================
+    #
+    # Some Word paragraphs contain drawings inline with
+    # text or hyperlinks. The extractor preserves those
+    # drawings inside the paragraph's ordered
+    # ``inline_content`` while also emitting the normal
+    # standalone image block for the same source occurrence.
+    #
+    # Record the exact source occurrence here so the ordered
+    # source walk can avoid representing that same image
+    # twice.
+    #
+    # Identity is deliberately:
+    #
+    #     (source_index, asset_id)
+    #
+    # rather than filename, relationship ID, dimensions, or
+    # URL. Word may reuse the same underlying media multiple
+    # times in the document.
+
+    inline_owned_images = set()
+
+    for source_block in blocks:
+
+        source_index = (
+            source_block.get(
+                "index"
+            )
+        )
+
+        for part in (
+            source_block.get(
+                "inline_content",
+                [],
+            )
+            or []
+        ):
+
+            if not isinstance(
+                part,
+                dict,
+            ):
+                continue
+
+            if (
+                part.get("kind")
+                != "image"
+            ):
+                continue
+
+            asset_id = (
+                part.get(
+                    "asset_id"
+                )
+            )
+
+            if (
+                source_index is None
+                or not asset_id
+            ):
+                continue
+
+            inline_owned_images.add(
+                (
+                    source_index,
+                    asset_id,
+                )
+            )
+
+    # =====================================================
     # ORDERED SOURCE WALK
     # =====================================================
 
@@ -2106,6 +2347,80 @@ def build_rich_document(
             )
 
             # ---------------------------------------------
+            # EMBEDDED INSTRUCTION BEFORE QUESTION
+            # ---------------------------------------------
+            #
+            # Word may store an instructional stimulus
+            # reference and the first numbered question in
+            # the SAME paragraph:
+            #
+            #     Use Figure 3 to answer questions 1-3.
+            #
+            #     1. Based on Figure 3...
+            #
+            # _question_starts() correctly recognizes this
+            # physical block as the question start. Preserve
+            # the instructional prefix in pending_content so
+            # stimulus matching can still recover the shared
+            # content before the question is emitted.
+            # ---------------------------------------------
+
+            block_text = (
+                _text(
+                    block
+                )
+            )
+
+            embedded_match = re.match(
+                r"^(.*?)\n+\s*(\d+)\.\s+(.+)$",
+                block_text,
+                re.DOTALL,
+            )
+
+            if embedded_match:
+
+                embedded_number = int(
+                    embedded_match.group(
+                        2
+                    )
+                )
+
+                embedded_prefix = (
+                    embedded_match.group(
+                        1
+                    ).strip()
+                )
+
+                if (
+                    embedded_prefix
+                    and embedded_number
+                    == question_number
+                ):
+
+                    pending_content.append(
+                        ContentBlock(
+                            kind="paragraph",
+                            text=embedded_prefix,
+                            metadata={
+                                "source_index": (
+                                    block.get(
+                                        "index"
+                                    )
+                                ),
+                                "source_style": (
+                                    block.get(
+                                        "style",
+                                        "",
+                                    )
+                                ),
+                                "source": (
+                                    "embedded_question_prefix"
+                                ),
+                            },
+                        )
+                    )
+
+            # ---------------------------------------------
             # CONTENT BEFORE QUESTION
             # ---------------------------------------------
             #
@@ -2144,6 +2459,7 @@ def build_rich_document(
                             pending_content,
                             parsed,
                             emitted_stimuli,
+                            expected_stimulus_id=parent_id,
                         )
                     )
 
@@ -2341,6 +2657,35 @@ def build_rich_document(
             text == title
             and not document.items
             and not pending_content
+        ):
+            index += 1
+            continue
+
+        # -------------------------------------------------
+        # INLINE IMAGE OWNERSHIP
+        # -------------------------------------------------
+        #
+        # If this exact image occurrence is already owned by
+        # the source paragraph's ordered inline content, do
+        # not emit it again as a standalone ContentBlock.
+        #
+        # This preserves:
+        #
+        #     icon -> hyperlink
+        #
+        # without producing a duplicate icon immediately
+        # afterward. Ordinary standalone figures are
+        # unaffected because their identity is absent from
+        # ``inline_owned_images``.
+
+        if (
+            block.get("type")
+            == "image"
+            and (
+                block.get("index"),
+                block.get("id"),
+            )
+            in inline_owned_images
         ):
             index += 1
             continue
@@ -2632,23 +2977,7 @@ def build_rich_document(
     # =====================================================
     # VALIDATE REPAIRED MODEL
     # =====================================================
-    print()
-    print("V3 PRE-VALIDATION DEBUG")
-    print("=" * 70)
 
-    for item in document.items:
-        print(
-            "ITEM:",
-            repr(item.id),
-            "| type:",
-            repr(item.type),
-            "| children:",
-            repr(
-                item.child_question_ids
-            ),
-        )
-
-    print("=" * 70)
     validation = (
         validate_document_model(
             document

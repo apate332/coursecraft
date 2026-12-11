@@ -10,6 +10,10 @@ from document.extractor import (
     extract_docx_with_assets,
     extract_docx_structured,
 )
+
+from document.cloud_grouped_renderer import (
+    resolve_grouped_drawings_cloud,
+)
 from quiz.parser import parse_structured_document
 from quiz.validator import validate_quiz
 from quiz.document_builder import (
@@ -325,6 +329,36 @@ def prepare_quiz(quiz_data):
         reconcile_answer_flags(question)
     return normalize_quiz(quiz_data)
 
+def assign_question_identity(
+    questions,
+):
+    """
+    Assign stable occurrence and export identities.
+
+    number:
+        Original source-document question number.
+
+    source_index:
+        Zero-based question occurrence in document order.
+
+    export_number:
+        One-based globally unique question number used by
+        CourseCraft's canonical/export workflow.
+    """
+
+    for source_index, question in enumerate(
+        questions
+    ):
+
+        question[
+            "source_index"
+        ] = source_index
+
+        question[
+            "export_number"
+        ] = source_index + 1
+
+    return questions
 
 def refresh_question_review_state(
     question,
@@ -521,17 +555,65 @@ def synchronize_reviewed_questions(
     """
     Copy reviewed quiz questions into the canonical
     RichQuizDocument while preserving document order,
-    stimuli, and text blocks.
+    stimuli, text blocks, and restarted source numbering.
+
+    Prefer source_index as the unique occurrence identity.
+    Fall back to export_number, then source number for
+    older/default documents.
     """
 
     if rich_document is None:
         return None
 
-    reviewed_by_number = {
-        question.get("number"): question
-        for question in reviewed_questions
-        if question.get("number") is not None
-    }
+    def question_identity(
+        question,
+    ):
+        source_index = question.get(
+            "source_index"
+        )
+
+        if source_index is not None:
+            return (
+                "source_index",
+                source_index,
+            )
+
+        export_number = question.get(
+            "export_number"
+        )
+
+        if export_number is not None:
+            return (
+                "export_number",
+                export_number,
+            )
+
+        number = question.get(
+            "number"
+        )
+
+        if number is not None:
+            return (
+                "number",
+                number,
+            )
+
+        return None
+
+    reviewed_by_identity = {}
+
+    for question in reviewed_questions:
+
+        identity = question_identity(
+            question
+        )
+
+        if identity is None:
+            continue
+
+        reviewed_by_identity[
+            identity
+        ] = question
 
     for item in rich_document.items:
 
@@ -541,12 +623,17 @@ def synchronize_reviewed_questions(
         if not item.question:
             continue
 
-        number = item.question.get(
-            "number"
+        identity = question_identity(
+            item.question
         )
 
-        reviewed = reviewed_by_number.get(
-            number
+        if identity is None:
+            continue
+
+        reviewed = (
+            reviewed_by_identity.get(
+                identity
+            )
         )
 
         if reviewed is None:
@@ -558,24 +645,109 @@ def synchronize_reviewed_questions(
 
 def quiz_issues(questions):
     issues = []
+
     for question in questions:
-        number = question.get("number")
-        qtype = question.get("type")
-        if not str(question.get("prompt") or "").strip():
-            issues.append((number, "Question text is missing."))
+
+        number = question.get(
+            "number"
+        )
+
+        source_index = question.get(
+            "source_index"
+        )
+
+        export_number = question.get(
+            "export_number"
+        )
+
+        qtype = question.get(
+            "type"
+        )
+
+        def add_issue(message):
+            issues.append(
+                {
+                    "number": number,
+                    "source_index": source_index,
+                    "export_number": export_number,
+                    "message": message,
+                }
+            )
+
+        if not str(
+            question.get(
+                "prompt"
+            )
+            or ""
+        ).strip():
+
+            add_issue(
+                "Question text is missing."
+            )
+
             continue
 
-        if qtype in {"multiple_choice", "multiple_answer"}:
-            choices = question.get("choices") or []
-            correct_count = sum(bool(choice.get("correct")) for choice in choices)
+        if qtype in {
+            "multiple_choice",
+            "multiple_answer",
+        }:
+
+            choices = (
+                question.get(
+                    "choices"
+                )
+                or []
+            )
+
+            correct_count = sum(
+                bool(
+                    choice.get(
+                        "correct"
+                    )
+                )
+                for choice in choices
+            )
+
             if not choices:
-                issues.append((number, "No answer choices were found."))
-            elif qtype == "multiple_choice" and correct_count != 1:
-                issues.append((number, "Multiple Choice needs exactly one correct answer."))
-            elif qtype == "multiple_answer" and correct_count < 1:
-                issues.append((number, "Multiple Answer needs at least one correct answer."))
-        elif qtype == "numeric" and question.get("numeric_answer") is None:
-            issues.append((number, "Numeric answer is missing."))
+
+                add_issue(
+                    "No answer choices were found."
+                )
+
+            elif (
+                qtype
+                == "multiple_choice"
+                and correct_count != 1
+            ):
+
+                add_issue(
+                    "Multiple Choice needs exactly "
+                    "one correct answer."
+                )
+
+            elif (
+                qtype
+                == "multiple_answer"
+                and correct_count < 1
+            ):
+
+                add_issue(
+                    "Multiple Answer needs at least "
+                    "one correct answer."
+                )
+
+        elif (
+            qtype == "numeric"
+            and question.get(
+                "numeric_answer"
+            )
+            is None
+        ):
+
+            add_issue(
+                "Numeric answer is missing."
+            )
+
     return issues
 
 
@@ -664,6 +836,64 @@ if st.session_state.workspace == "Create":
                 )
 
                 # =========================================
+                # CLOUD-SAFE GROUPED WORD DRAWINGS
+                # =========================================
+                #
+                # Resolve Word-native grouped DrawingML
+                # visuals before parsing, validation, V3,
+                # review, or QTI export.
+                #
+                # Ordinary documents with no grouped
+                # drawings return immediately without
+                # invoking LibreOffice.
+
+                status.write(
+                    "Resolving complex Word graphics..."
+                )
+
+                grouped_resolution = (
+                    resolve_grouped_drawings_cloud(
+                        temp_path,
+                        extracted,
+                    )
+                )
+
+                extracted = grouped_resolution[
+                    "extracted"
+                ]
+
+                grouped_diagnostics = (
+                    grouped_resolution[
+                        "diagnostics"
+                    ]
+                )
+
+                grouped_count = (
+                    grouped_diagnostics.get(
+                        "grouped_drawings",
+                        0,
+                    )
+                )
+
+                if grouped_count:
+
+                    status.write(
+                        "Resolved "
+                        f"{grouped_diagnostics.get('final_rendered', 0)} "
+                        "complex Word graphic(s)."
+                    )
+
+                    if grouped_diagnostics.get(
+                        "second_pass_required"
+                    ):
+
+                        status.write(
+                            "Recovered "
+                            f"{len(grouped_diagnostics.get('recovery_ids', []))} "
+                            "graphic(s) using layout-safe rendering."
+                        )
+
+                # =========================================
                 # V2 — QUESTION / CANVAS PIPELINE
                 # =========================================
 
@@ -676,72 +906,20 @@ if st.session_state.workspace == "Create":
                 )
 
                 # =========================================
-                # TEMPORARY PIPELINE DIAGNOSTIC
+                # CANONICAL QUESTION IDENTITY
+                # =========================================
+                #
+                # Establish unique occurrence/export
+                # identity before validation so legitimate
+                # restarted source numbering is accepted.
                 # =========================================
 
-                status.write(
-                    f"Extractor produced "
-                    f"{len(extracted.get('blocks', []))} "
-                    f"block(s)."
+                assign_question_identity(
+                    parsed.get(
+                        "questions",
+                        [],
+                    )
                 )
-
-                status.write(
-                    f"Extractor found "
-                    f"{len(extracted.get('assets', []))} "
-                    f"asset(s)."
-                )
-
-                status.write(
-                    f"Parser found "
-                    f"{len(parsed.get('questions', []))} "
-                    f"question(s)."
-                )
-
-                # =========================================
-                # TEMPORARY BLOCK DIAGNOSTIC
-                # =========================================
-
-                with st.expander(
-                    "Extractor block diagnostic",
-                    expanded=True,
-                ):
-                    for index, block in enumerate(
-                        extracted.get(
-                            "blocks",
-                            [],
-                        )[:80]
-                    ):
-                    
-                        st.write(
-                            {
-                                "index": index,
-                                "type": block.get(
-                                    "type"
-                                ),
-                                "text": str(
-                                    block.get(
-                                        "text",
-                                        ""
-                                    )
-                                )[:300],
-
-                                "style": block.get(
-                                    "style"
-                                ),
-
-                                "is_list_item": block.get(
-                                   "is_list_item"
-                                ),
-
-                                "list_level": block.get(
-                                    "list_level"
-                                ),
-
-                                "num_id": block.get(
-                                    "num_id"
-                                ),
-                            }
-                        )
 
                 validation = validate_quiz(
                     parsed,
@@ -773,6 +951,8 @@ if st.session_state.workspace == "Create":
                         ],
                     }
                 )
+
+
 
                 # =========================================
                 # V3 — RICH DOCUMENT PIPELINE
@@ -853,7 +1033,7 @@ elif st.session_state.workspace == "Review":
         quiz = st.session_state.quiz_data
         questions = quiz.get("questions", [])
 
-                # =================================================
+        # =================================================
         # QUESTION TYPE DIAGNOSTICS
         # =================================================
 
@@ -1011,17 +1191,81 @@ elif st.session_state.workspace == "Review":
         with left:
             st.subheader("Questions")
             st.caption("Choose a question to edit.")
-            labels = []
-            for q in questions:
-                fixed = " · Fixed" if q.get("_normalization_changes") or q.get("_answer_flags_reconciled") else ""
-                labels.append(f"{int(q.get('number', 0)):02d}  {pretty_type(q.get('type'))}{fixed}")
-            selected = st.radio(
+            question_indexes = list(
+                range(
+                    len(questions)
+                )
+            )
+
+            def question_label(index):
+                q = questions[
+                    index
+                ]
+
+                source_number = q.get(
+                    "number"
+                )
+
+                export_number = q.get(
+                    "export_number"
+                )
+
+                fixed = (
+                    " · Fixed"
+                    if (
+                        q.get(
+                            "_normalization_changes"
+                        )
+                        or q.get(
+                            "_answer_flags_reconciled"
+                        )
+                    )
+                    else ""
+                )
+
+                display_number = (
+                    export_number
+                    if export_number is not None
+                    else source_number
+                )
+
+                label = (
+                    f"{int(display_number or 0):02d}  "
+                    f"{pretty_type(q.get('type'))}"
+                    f"{fixed}"
+                )
+
+                # When source numbering restarted, preserve
+                # that information for the reviewer without
+                # using it as the UI identity.
+                if (
+                    export_number is not None
+                    and source_number is not None
+                    and export_number != source_number
+                ):
+                    label += (
+                        f" · Source Q{source_number}"
+                    )
+
+                return label
+
+            selected_index = st.radio(
                 "Question list",
-                labels,
-                index=min(st.session_state.selected_question, max(len(labels) - 1, 0)),
+                options=question_indexes,
+                index=min(
+                    st.session_state.selected_question,
+                    max(
+                        len(question_indexes) - 1,
+                        0,
+                    ),
+                ),
+                format_func=question_label,
                 label_visibility="collapsed",
             )
-            st.session_state.selected_question = labels.index(selected)
+
+            st.session_state.selected_question = (
+                selected_index
+            )
 
         with right:
             question = questions[
@@ -1030,6 +1274,24 @@ elif st.session_state.workspace == "Review":
 
             number = question.get(
                 "number"
+            )
+
+            source_index = question.get(
+                "source_index"
+            )
+
+            export_number = question.get(
+                "export_number"
+            )
+
+            question_ui_id = (
+                f"source_{source_index}"
+                if source_index is not None
+                else (
+                    f"export_{export_number}"
+                    if export_number is not None
+                    else f"number_{number}"
+                )
             )
 
             qtype = question.get(
@@ -1157,7 +1419,7 @@ elif st.session_state.workspace == "Review":
                 "Question text",
                 value=question.get("prompt", ""),
                 height=120,
-                key=f"prompt_{number}",
+                key=f"prompt_{question_ui_id}",
             )
 
             if qtype in {
@@ -1290,8 +1552,8 @@ elif st.session_state.workspace == "Review":
                     options=options,
                     index=correct_index,
                     key=(
-                        f"true_false_answer_"
-                        f"{number}"
+                       f"true_false_answer_"
+                       f"{question_ui_id}"
                     ),
                 )
 
@@ -1362,7 +1624,7 @@ elif st.session_state.workspace == "Review":
                         ),
                         key=(
                             f"numeric_answer_"
-                            f"{number}"
+                            f"{question_ui_id}"
                         ),
                     )
 
@@ -1386,8 +1648,9 @@ elif st.session_state.workspace == "Review":
                         ),
                         key=(
                             f"numeric_tolerance_"
-                            f"{number}"
+                            f"{question_ui_id}"
                         ),
+
                     )
 
                 # =========================================
@@ -1529,7 +1792,7 @@ elif st.session_state.workspace == "Review":
                     ),
                     key=(
                         f"numeric_tolerance_type_"
-                        f"{number}"
+                        f"{question_ui_id}"
                     ),
                 )
 
@@ -1563,7 +1826,7 @@ elif st.session_state.workspace == "Review":
                     height=120,
                     key=(
                         f"accepted_answers_"
-                        f"{number}"
+                        f"{question_ui_id}"
                     ),
                 )
 
@@ -1589,7 +1852,7 @@ elif st.session_state.workspace == "Review":
                     min_value=0.0,
                     value=float(question_points(question)),
                     step=1.0,
-                    key=f"points_{number}",
+                    key=f"points_{question_ui_id}",
                 )
                 question["points"] = points
                 question["zero_point"] = points == 0
@@ -1598,7 +1861,7 @@ elif st.session_state.workspace == "Review":
                     "Question type",
                     value=pretty_type(qtype),
                     disabled=True,
-                    key=f"type_{number}",
+                    key=f"type_{question_ui_id}",
                 )
 
             feedback_value = question.get("feedback")
@@ -1608,7 +1871,7 @@ elif st.session_state.workspace == "Review":
                 "Feedback",
                 value=feedback_value or "",
                 height=120,
-                key=f"feedback_{number}",
+                key=f"feedback_{question_ui_id}",
             )
 
         st.markdown('<div class="cc-divider"></div>', unsafe_allow_html=True)
@@ -1641,15 +1904,91 @@ elif st.session_state.workspace == "Validate":
                 f'<div class="cc-card cc-yellow"><div class="cc-card-title">{len(issues)} item(s) need attention</div><div class="cc-small">Fix these before exporting to Canvas.</div></div>',
                 unsafe_allow_html=True,
             )
-            for number, message in issues:
-                row1, row2 = st.columns([5, 1])
-                row1.warning(f"Question {number}: {message}")
+            for issue in issues:
+
+                number = issue.get(
+                    "number"
+                )
+
+                source_index = issue.get(
+                    "source_index"
+                )
+
+                export_number = issue.get(
+                    "export_number"
+                )
+
+                message = issue.get(
+                    "message"
+                )
+
+                display_number = (
+                    export_number
+                    if export_number is not None
+                    else number
+                )
+
+                row1, row2 = st.columns(
+                    [5, 1]
+                )
+
+                row1.warning(
+                    f"Question {display_number}: "
+                    f"{message}"
+                )
+
                 with row2:
-                    if st.button("Review", key=f"review_issue_{number}", use_container_width=True):
-                        matches = [i for i, q in enumerate(questions) if q.get("number") == number]
+
+                    if st.button(
+                        "Review",
+                        key=(
+                            f"review_issue_"
+                            f"{source_index}_"
+                            f"{display_number}"
+                        ),
+                        use_container_width=True,
+                    ):
+
+                        matches = [
+                            i
+                            for i, q
+                            in enumerate(
+                                questions
+                            )
+                            if (
+                                source_index is not None
+                                and q.get(
+                                    "source_index"
+                                )
+                                == source_index
+                            )
+                            or (
+                                source_index is None
+                                and export_number is not None
+                                and q.get(
+                                    "export_number"
+                                )
+                                == export_number
+                            )
+                            or (
+                                source_index is None
+                                and export_number is None
+                                and q.get(
+                                    "number"
+                                )
+                                == number
+                            )
+                        ]
+
                         if matches:
-                            st.session_state.selected_question = matches[0]
-                        go_to("Review")
+
+                            st.session_state[
+                                "selected_question"
+                            ] = matches[0]
+
+                        go_to(
+                            "Review"
+                        )
         else:
             st.markdown('<div class="cc-card cc-green"><div class="cc-card-title">Ready for Canvas</div><div class="cc-small">All questions passed the pre-export checks.</div></div>', unsafe_allow_html=True)
             c1, c2, c3 = st.columns(3)

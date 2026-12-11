@@ -66,3 +66,20 @@ test02_image_d.png
 
 # Streamlit local secrets
 .streamlit/secrets.toml
+
+# CourseCraft local source/test documents
+*.docx
+
+# Local rendering/debug output
+debug_*/
+test_feedback_reference/
+
+# Local debug images
+debug_*.png
+
+# Parser/code backups
+*_BACKUP.*
+*_before_*.py
+
+# macOS
+.DS_Store

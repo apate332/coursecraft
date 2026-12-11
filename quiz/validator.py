@@ -226,35 +226,54 @@ def validate_quiz(
         )
 
     # =====================================================
-    # DUPLICATE QUESTION NUMBERS
+    # DUPLICATE CANONICAL QUESTION NUMBERS
+    # =====================================================
+    #
+    # Source question numbers may legitimately restart in
+    # later document sections.
+    #
+    # Therefore:
+    #
+    #     number
+    #         source presentation number; not globally unique
+    #
+    #     export_number
+    #         canonical/export identity; globally unique
+    #
+    # Parser-stage models may not yet have export_number.
+    # In that case repeated source numbers are valid and
+    # must not be reported as duplicate canonical IDs.
     # =====================================================
 
-    seen_numbers = set()
+    seen_export_numbers = set()
 
     for question in questions:
 
-        number = question.get(
-            "number"
+        export_number = question.get(
+            "export_number"
         )
 
-        if number is None:
+        if export_number is None:
             continue
 
-        if number in seen_numbers:
+        if (
+            export_number
+            in seen_export_numbers
+        ):
 
             errors.append(
                 _problem(
                     question,
                     "error",
                     (
-                        "Duplicate question number "
-                        f"{number}."
+                        "Duplicate canonical question "
+                        f"number {export_number}."
                     ),
                 )
             )
 
-        seen_numbers.add(
-            number
+        seen_export_numbers.add(
+            export_number
         )
 
     # =====================================================
@@ -1360,6 +1379,132 @@ def validate_quiz(
 
 
         # =================================================
+        # SEMANTIC CONSISTENCY
+        # =================================================
+        #
+        # Structural parsing may preserve source content
+        # that does not perfectly match the inferred Canvas
+        # interaction.
+        #
+        # Do not discard that content or invalidate the
+        # entire quiz. Flag ambiguous combinations for
+        # instructor/designer review instead.
+        # =================================================
+
+        semantic_choices = (
+            _choice_list(
+                question
+            )
+        )
+
+        if semantic_choices is None:
+            semantic_choices = []
+
+        # -------------------------------------------------
+        # RESIDUAL SELECTED-RESPONSE CHOICES
+        # -------------------------------------------------
+
+        if (
+            question_type
+            in {
+                NUMERIC,
+                ESSAY,
+                FILE_UPLOAD,
+            }
+            and semantic_choices
+        ):
+
+            readable_type = (
+                str(question_type)
+                .replace(
+                    "_",
+                    " ",
+                )
+                .title()
+            )
+
+            _add_review(
+                question,
+                warnings,
+                (
+                    f"{readable_type} contains "
+                    f"{len(semantic_choices)} "
+                    "selected-response choice(s). "
+                    "The source content was preserved, "
+                    "but the interaction should be "
+                    "reviewed."
+                ),
+            )
+
+        # -------------------------------------------------
+        # STUDENT-PROMPT METADATA LEAKS
+        # -------------------------------------------------
+
+        if "[*]" in prompt:
+
+            _add_review(
+                question,
+                warnings,
+                (
+                    "A correct-answer marker [*] "
+                    "remains inside the student-facing "
+                    "question prompt."
+                ),
+            )
+
+        prompt_lines = [
+            line.strip().lower()
+            for line in prompt.splitlines()
+            if line.strip()
+        ]
+
+        feedback_markers = {
+            "feedback",
+            "feedback:",
+            "explanation",
+            "explanation:",
+            "rationale",
+            "rationale:",
+        }
+
+        if any(
+            line in feedback_markers
+            for line in prompt_lines
+        ):
+
+            _add_review(
+                question,
+                warnings,
+                (
+                    "A feedback marker remains inside "
+                    "the student-facing question prompt."
+                ),
+            )
+
+        answer_prefixes = (
+            "answer:",
+            "answers:",
+            "correct answer:",
+            "correct answers:",
+        )
+
+        if any(
+            line.startswith(
+                answer_prefixes
+            )
+            for line in prompt_lines
+        ):
+
+            _add_review(
+                question,
+                warnings,
+                (
+                    "Answer-key metadata remains inside "
+                    "the student-facing question prompt."
+                ),
+            )
+
+        # =================================================
         # QUESTION-LEVEL ASSETS
         # =================================================
 
@@ -1582,13 +1727,6 @@ def validate_quiz(
                 review_reasons = stimulus.setdefault(
                     "review_reasons",
                     [],
-                )
-
-                review_reasons.append(
-                    (
-                        f"Referenced Question {number} "
-                        "was not recognized."
-                    )
                 )
 
                 review_reasons.append(
