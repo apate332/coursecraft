@@ -130,7 +130,8 @@ TOLERANCE_RE = re.compile(
 )
 
 NUMERIC_TYPE_MARKER_RE = re.compile(
-    r"^\[\s*(?:NUMERIC|NUMERICAL)\s+ANSWER\s*\]$",
+    r"^\[\s*(?:NUMERIC|NUMERICAL)\s+"
+    r"(?:ANSWER|RESPONSE)\s*\]$",
     re.IGNORECASE,
 )
 
@@ -3520,6 +3521,55 @@ def parse_structured_document(
         )
 
         # -------------------------------------------------
+        # INTERACTION-PREFIXED NUMBERED QUESTION
+        # -------------------------------------------------
+        #
+        # Some curriculum DSL documents place the Canvas
+        # interaction marker before the numbered prompt:
+        #
+        #     [File Upload] 15. Submit your completed file.
+        #
+        # The numeric question detector above cannot see
+        # the leading number in this form. Preserve the
+        # explicit interaction marker while exposing the
+        # numbered prompt to the normal question-boundary
+        # machinery.
+
+        interaction_prefixed_match = re.match(
+            r"^\s*"
+            r"\[\s*"
+            r"(File\s+Upload)"
+            r"\s*\]"
+            r"\s*"
+            r"(\d+)\.\s+"
+            r"(.+)$",
+            text,
+            re.IGNORECASE
+            | re.DOTALL,
+        )
+
+        interaction_prefixed_type = None
+
+        if (
+            numbered_question_match is None
+            and interaction_prefixed_match
+        ):
+
+            interaction_prefixed_type = (
+                "file_upload"
+            )
+
+            numbered_question_match = re.match(
+                r"^\s*(\d+)\.\s+(.+)$",
+                (
+                    interaction_prefixed_match.group(2)
+                    + ". "
+                    + interaction_prefixed_match.group(3).strip()
+                ),
+                re.DOTALL,
+            )
+
+        # -------------------------------------------------
         # EMBEDDED NUMBERED QUESTION
         # -------------------------------------------------
         #
@@ -3641,6 +3691,8 @@ def parse_structured_document(
             and (
                 is_declared_numbered_question
                 or is_structural_numbered_question
+                or interaction_prefixed_type
+                is not None
             )
         ):
 
@@ -3924,8 +3976,58 @@ def parse_structured_document(
             and heading_level <= 2
         )
 
+        # ---------------------------------------------
+        # QUESTION-METADATA HEADING
+        # ---------------------------------------------
+        #
+        # Curriculum DSL metadata is frequently authored
+        # using Word Heading 5 even though it belongs to
+        # the active question:
+        #
+        #     [NUMERIC RESPONSE]
+        #     Requirement: Margin of error
+        #     Answer: 0
+        #     +/- margin: 0
+        #     Feedback
+        #
+        # These blocks must reach the question metadata
+        # handlers below rather than terminating the
+        # current question as document-level headings.
+
+        is_question_metadata_heading = bool(
+            current is not None
+            and block_type == "heading"
+            and (
+                NUMERIC_TYPE_MARKER_RE.match(
+                    text
+                )
+                or REQUIREMENT_RE.match(
+                    text
+                )
+                or CORRECT_ANSWER_RE.match(
+                    text
+                )
+                or NUMERIC_ANSWER_RE.match(
+                    text
+                )
+                or TOLERANCE_RE.match(
+                    text
+                )
+                or MARGIN_RE.match(
+                    text
+                )
+                or TOLERANCE_TYPE_RE.match(
+                    text
+                )
+                or FEEDBACK_RE.match(
+                    text
+                )
+            )
+        )
+
         is_heading_boundary = (
             block_type == "heading"
+            and not is_question_metadata_heading
             and (
                 is_major_heading
                 or not (

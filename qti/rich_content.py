@@ -1,4 +1,5 @@
 import html
+import re
 
 from qti.media import image_html
 
@@ -53,9 +54,19 @@ def _metadata(
             "suspicious_placeholder",
             "alignment",
             "source_index",
+            "relationship_id",
+            "fallback_relationship_id",
+            "render_page_number",
+            "requires_review",
+            "review_reason",
             "runs",
             "hyperlinks",
             "inline_content",
+            "is_list_item",
+            "list_level",
+            "num_id",
+            "list_format",
+            "list_marker",
         }
 
         for name in direct_fields:
@@ -232,6 +243,35 @@ def _render_inline_content(
             or ""
         )
 
+        # ---------------------------------------------
+        # NON-RENDERING WORD FORMAT CHARACTERS
+        # ---------------------------------------------
+        #
+        # Some DOCX equation/image paragraphs contain
+        # invisible Unicode formatting artifacts around
+        # otherwise valid inline media.
+        #
+        # Example observed in source:
+        #
+        #     U+200B U+180E U+200B <equation image>
+        #
+        # These characters have no visible instructional
+        # meaning in Canvas. Remove only these known
+        # non-rendering artifacts while preserving real
+        # punctuation such as commas after equations.
+
+        source_text = (
+            source_text
+            .replace(
+                "\u200b",
+                "",
+            )
+            .replace(
+                "\u180e",
+                "",
+            )
+        )
+
         if not source_text:
             continue
 
@@ -246,6 +286,58 @@ def _render_inline_content(
         # ---------------------------------------------
 
         if kind == "text":
+
+            # Preserve Word character formatting while
+            # keeping source order intact.
+            #
+            # Use semantic HTML supported by Canvas rather
+            # than attempting to reproduce Word with
+            # document-specific CSS.
+
+            if item.get(
+                "superscript"
+            ):
+                rendered_text = (
+                    "<sup>"
+                    + rendered_text
+                    + "</sup>"
+                )
+
+            if item.get(
+                "subscript"
+            ):
+                rendered_text = (
+                    "<sub>"
+                    + rendered_text
+                    + "</sub>"
+                )
+
+            if item.get(
+                "underline"
+            ):
+                rendered_text = (
+                    "<u>"
+                    + rendered_text
+                    + "</u>"
+                )
+
+            if item.get(
+                "italic"
+            ):
+                rendered_text = (
+                    "<em>"
+                    + rendered_text
+                    + "</em>"
+                )
+
+            if item.get(
+                "bold"
+            ):
+                rendered_text = (
+                    "<strong>"
+                    + rendered_text
+                    + "</strong>"
+                )
 
             parts.append(
                 rendered_text
@@ -332,14 +424,13 @@ def _render_inline_content(
 def _table_html(
     block,
 ):
-    existing = str(
-        _value(
-            block,
-            "html",
-            "",
-        )
-        or ""
-    ).strip()
+    """
+    Render a Word table into Canvas-safe HTML while
+    preserving available source presentation metadata.
+
+    Older callers that provide only ``rows`` continue to
+    use the compatibility path.
+    """
 
     rows = (
         _value(
@@ -353,22 +444,184 @@ def _table_html(
     if not rows:
         return ""
 
+    metadata = _metadata(
+        block
+    )
+
+    rich_rows = (
+        metadata.get(
+            "rich_rows",
+            [],
+        )
+        or []
+    )
+
+    table_alignment = str(
+        metadata.get(
+            "table_alignment",
+            "",
+        )
+        or ""
+    ).strip().lower()
+
+    width = _dimension(
+        metadata.get(
+            "width_inches"
+        )
+    )
+
+    # -----------------------------------------------------
+    # TABLE PLACEMENT
+    # -----------------------------------------------------
+
+    table_styles = [
+        "border-collapse: collapse",
+    ]
+
+    if width is not None:
+
+        table_styles.append(
+            f"width: {width:g}in"
+        )
+
+        # Prevent fixed Word dimensions from overflowing
+        # the Canvas content region.
+        table_styles.append(
+            "max-width: 100%"
+        )
+
+    if table_alignment == "center":
+
+        table_styles.extend(
+            [
+                "margin-left: auto",
+                "margin-right: auto",
+            ]
+        )
+
+    elif table_alignment == "right":
+
+        table_styles.extend(
+            [
+                "margin-left: auto",
+                "margin-right: 0",
+            ]
+        )
+
+    elif table_alignment == "left":
+
+        table_styles.extend(
+            [
+                "margin-left: 0",
+                "margin-right: auto",
+            ]
+        )
+
+    # -----------------------------------------------------
+    # CELLS
+    # -----------------------------------------------------
+
     rendered_rows = []
 
-    for row in rows:
+    for row_index, row in enumerate(
+        rows
+    ):
 
         cells = []
 
-        for cell in (
+        for cell_index, cell_text in enumerate(
             row
             or []
         ):
 
-            cells.append(
-                "<td>"
-                + _escape_text(
-                    cell
+            rich_cell = {}
+
+            if (
+                row_index < len(
+                    rich_rows
                 )
+                and cell_index < len(
+                    rich_rows[
+                        row_index
+                    ]
+                )
+            ):
+
+                rich_cell = (
+                    rich_rows[
+                        row_index
+                    ][
+                        cell_index
+                    ]
+                    or {}
+                )
+
+            cell_styles = [
+                "border: 1px solid #000",
+                "padding: 0.35em 0.5em",
+            ]
+
+            alignment = str(
+                rich_cell.get(
+                    "alignment",
+                    "",
+                )
+                or ""
+            ).strip().lower()
+
+            if alignment in {
+                "left",
+                "center",
+                "right",
+                "justify",
+            }:
+
+                cell_styles.append(
+                    "text-align: "
+                    + alignment
+                )
+
+            vertical_alignment = str(
+                rich_cell.get(
+                    "vertical_alignment",
+                    "",
+                )
+                or ""
+            ).strip().lower()
+
+            if vertical_alignment in {
+                "top",
+                "middle",
+                "bottom",
+            }:
+
+                cell_styles.append(
+                    "vertical-align: "
+                    + vertical_alignment
+                )
+
+            value = _escape_text(
+                cell_text
+            )
+
+            if rich_cell.get(
+                "bold",
+                False,
+            ):
+
+                value = (
+                    "<strong>"
+                    + value
+                    + "</strong>"
+                )
+
+            cells.append(
+                '<td style="'
+                + "; ".join(
+                    cell_styles
+                )
+                + ';">'
+                + value
                 + "</td>"
             )
 
@@ -381,19 +634,138 @@ def _table_html(
         )
 
     return (
-        '<table border="1">'
-        "<tbody>"
+        '<table style="'
+        + "; ".join(
+            table_styles
+        )
+        + ';">'
+        + "<tbody>"
         + "".join(
             rendered_rows
         )
         + "</tbody>"
-        "</table>"
+        + "</table>"
     )
 
 
 # =========================================================
 # IMAGE
 # =========================================================
+
+def _manual_image_review_html(
+    block,
+    *,
+    inline=False,
+):
+    """
+    Preserve the exact document location of an image that
+    CourseCraft cannot safely package.
+
+    Missing or unresolved source graphics are recoverable
+    export issues. They should remain visible in Canvas so
+    the instructor/designer can replace them in the DEV
+    shell after import.
+    """
+
+    metadata = _metadata(
+        block
+    )
+
+    source_index = metadata.get(
+        "source_index"
+    )
+
+    page_number = metadata.get(
+        "render_page_number"
+    )
+
+    asset_id = (
+        _value(
+            block,
+            "asset_id",
+            None,
+        )
+        or _value(
+            block,
+            "id",
+            None,
+        )
+    )
+
+    label = (
+        str(asset_id)
+        if asset_id
+        else "Source image"
+    )
+
+    details = []
+
+    if page_number is not None:
+
+        details.append(
+            f"source page {page_number}"
+        )
+
+    if source_index is not None:
+
+        details.append(
+            f"source location {source_index}"
+        )
+
+    message = (
+        "<strong>"
+        + html.escape(label)
+        + " requires manual replacement after import."
+        + "</strong>"
+    )
+
+    if details:
+
+        message += (
+            "<br><span>"
+            + html.escape(
+                " · ".join(details)
+            )
+            + "</span>"
+        )
+
+    alt_text = str(
+        _value(
+            block,
+            "alt_text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    if alt_text:
+
+        message += (
+            "<br><span>"
+            + html.escape(alt_text)
+            + "</span>"
+        )
+
+    if inline:
+
+        return (
+            '<span class="coursecraft-image-review" '
+            'style="display: inline-block; '
+            'padding: 0.25em 0.5em; '
+            'border: 1px dashed #777;">'
+            + message
+            + "</span>"
+        )
+
+    return (
+        '<div class="coursecraft-image-review" '
+        'style="margin: 0.75em 0; '
+        'padding: 0.75em 1em; '
+        'border: 1px dashed #777;">'
+        + message
+        + "</div>"
+    )
+
 
 def _image_html(
     block,
@@ -436,8 +808,9 @@ def _image_html(
 
     if not filename and not asset_id:
 
-        raise ValueError(
-            "Rich image block has no asset identity."
+        return _manual_image_review_html(
+            block,
+            inline=inline,
         )
 
     metadata = _metadata(
@@ -498,6 +871,92 @@ def _image_html(
             + "</p>"
         )
 
+    # -----------------------------------------------------
+    # MANUAL-REVIEW GRAPHIC
+    # -----------------------------------------------------
+    #
+    # A known unresolved grouped Word drawing is preserved
+    # intentionally through analysis. It has canonical
+    # identity but no trustworthy rendered bytes.
+    #
+    # Preserve its location in Canvas with an explicit
+    # manual-review placeholder rather than silently
+    # dropping it or weakening MediaRegistry integrity.
+
+    requires_review = bool(
+        metadata.get(
+            "requires_review",
+            False,
+        )
+    )
+
+    review_reason = str(
+        metadata.get(
+            "review_reason",
+            "",
+        )
+        or ""
+    ).strip()
+
+    requires_render = bool(
+        metadata.get(
+            "requires_render",
+            False,
+        )
+    )
+
+    if (
+        requires_review
+        and requires_render
+        and review_reason
+        in {
+            "grouped_drawing_unresolved",
+            "grouped_drawing_suspicious",
+        }
+    ):
+
+        display_id = str(
+            asset_id
+            or filename
+            or "Word graphic"
+        )
+
+        fallback = (
+            "<strong>Graphic requires manual review.</strong> "
+            + html.escape(
+                display_id
+            )
+            + (
+                " could not be reproduced faithfully "
+                "from the source Word document."
+            )
+        )
+
+        if alt_text:
+
+            fallback += (
+                "<br>"
+                + html.escape(
+                    alt_text
+                )
+            )
+
+        if inline:
+
+            return (
+                '<span class="coursecraft-image-review">'
+                + fallback
+                + "</span>"
+            )
+
+        return (
+            '<div class="coursecraft-image-review" '
+            'style="margin: 1em 0; padding: 0.75em 1em; '
+            'border: 1px solid #999;">'
+            + fallback
+            + "</div>"
+        )
+
     packaged = (
         media_registry.use(
             asset_id=asset_id,
@@ -549,22 +1008,32 @@ def _image_html(
 
     styles = [
         "max-width: 100%",
+        "height: auto",
     ]
 
-    # Preserve Word dimensions as closely as practical
-    # while still preventing an image from overflowing
-    # the Canvas content area.
+    # Standalone figures use block layout. Images that are
+    # semantically inline must remain inline so paragraph
+    # alignment and neighboring text/punctuation continue
+    # to behave like the source Word paragraph.
+    if not inline:
+
+        styles.insert(
+            0,
+            "display: block",
+        )
+
+    # Preserve the source display width when available,
+    # but allow Canvas/the browser to calculate height
+    # proportionally.
+    #
+    # Forcing both Word width and height makes figures
+    # unnecessarily rigid in Canvas and can create poor
+    # flow around captions and following content.
 
     if width is not None:
 
         styles.append(
             f"width: {width:g}in"
-        )
-
-    if height is not None:
-
-        styles.append(
-            f"height: {height:g}in"
         )
 
     # Add the style to the image produced by media.py.
@@ -601,11 +1070,15 @@ def _image_html(
     # retain paragraph alignment.
 
     return (
-        '<p style="text-align: '
+        '<div class="coursecraft-figure" '
+        'style="display: block; width: 100%; '
+        'clear: both; margin: 0.75em 0;">'
+        '<div style="text-align: '
         + alignment
         + ';">'
         + image
-        + "</p>"
+        + "</div>"
+        "</div>"
     )
 
 
@@ -696,6 +1169,64 @@ def render_content_block(
                 )
             )
 
+        # ---------------------------------------------
+        # FIGURE CAPTION
+        # ---------------------------------------------
+        #
+        # Preserve figure captions as normal readable
+        # Canvas text while keeping them visually attached
+        # to the preceding figure.
+        #
+        # The canonical builder has already separated the
+        # figure image from the caption paragraph.
+
+        source_style = str(
+            metadata.get(
+                "source_style",
+                "",
+            )
+            or ""
+        ).strip().lower()
+
+        is_figure_caption = bool(
+            re.match(
+                r"^figure\s+\d+\s*\.",
+                source_text.strip(),
+                re.IGNORECASE,
+            )
+        )
+
+        if is_figure_caption:
+
+            return (
+                '<p class="coursecraft-figure-caption" '
+                'style="margin-top: 0.25em; '
+                'margin-bottom: 0.75em; '
+                'line-height: 1.4;">'
+                + text
+                + "</p>"
+            )
+
+        alignment = _alignment(
+            metadata.get(
+                "alignment"
+            )
+        )
+
+        if alignment in {
+            "center",
+            "right",
+            "justify",
+        }:
+
+            return (
+                '<p style="text-align: '
+                + alignment
+                + ';">'
+                + text
+                + "</p>"
+            )
+
         return (
             "<p>"
             + text
@@ -778,6 +1309,26 @@ def render_content_block(
                 6,
             ),
         )
+
+        alignment = _alignment(
+            metadata.get(
+                "alignment"
+            )
+        )
+
+        if alignment in {
+            "center",
+            "right",
+            "justify",
+        }:
+
+            return (
+                f'<h{level} style="text-align: '
+                + alignment
+                + ';">'
+                + text
+                + f"</h{level}>"
+            )
 
         return (
             f"<h{level}>"
@@ -876,6 +1427,109 @@ def render_content_block(
     )
 
 # =========================================================
+# WORD LIST RENDERING
+# =========================================================
+
+def _list_style(
+    list_format,
+):
+    """
+    Map Word numbering formats to Canvas-safe HTML lists.
+    """
+
+    value = str(
+        list_format
+        or ""
+    ).strip()
+
+    mapping = {
+        "decimal": (
+            "ol",
+            "decimal",
+        ),
+        "lowerLetter": (
+            "ol",
+            "lower-alpha",
+        ),
+        "upperLetter": (
+            "ol",
+            "upper-alpha",
+        ),
+        "lowerRoman": (
+            "ol",
+            "lower-roman",
+        ),
+        "upperRoman": (
+            "ol",
+            "upper-roman",
+        ),
+    }
+
+    if value == "bullet":
+        return (
+            "ul",
+            None,
+        )
+
+    return mapping.get(
+        value,
+        (
+            "ul",
+            None,
+        ),
+    )
+
+
+def _render_list_item_content(
+    block,
+    media_registry=None,
+):
+    """
+    Render the inside of one Word list item.
+
+    Unlike render_content_block(), this intentionally does
+    not add a surrounding paragraph because the semantic
+    container is the <li> element.
+    """
+
+    source_text = str(
+        _value(
+            block,
+            "text",
+            "",
+        )
+        or ""
+    )
+
+    metadata = _metadata(
+        block
+    )
+
+    inline_content = (
+        metadata.get(
+            "inline_content",
+            [],
+        )
+        or []
+    )
+
+    if inline_content:
+
+        return _render_inline_content(
+            inline_content,
+            media_registry=media_registry,
+        )
+
+    from qti.math_renderer import (
+        render_embedded_latex,
+    )
+
+    return render_embedded_latex(
+        source_text
+    )
+
+
+# =========================================================
 # CONTENT BLOCK LIST
 # =========================================================
 
@@ -885,32 +1539,212 @@ def render_content_blocks(
     inline_images=False,
 ):
     """
-    Render an ordered list of canonical ContentBlocks.
+    Render ordered canonical ContentBlocks.
+
+    Consecutive Word list paragraphs are preserved as real
+    HTML lists instead of being flattened into paragraphs.
 
     Source order is preserved exactly.
     """
 
-    rendered = []
-
-    for block in (
+    source_blocks = list(
         blocks
         or []
+    )
+
+    rendered = []
+    index = 0
+
+    while index < len(
+        source_blocks
     ):
 
-        value = render_content_block(
-            block,
-            media_registry=(
-                media_registry
-            ),
-            inline_images=(
-                inline_images
-            ),
+        block = source_blocks[
+            index
+        ]
+
+        metadata = _metadata(
+            block
         )
 
-        if value:
-            rendered.append(
-                value
+        is_list_item = bool(
+            metadata.get(
+                "is_list_item",
+                False,
             )
+        )
+
+        if not is_list_item:
+
+            value = render_content_block(
+                block,
+                media_registry=(
+                    media_registry
+                ),
+                inline_images=(
+                    inline_images
+                ),
+            )
+
+            if value:
+                rendered.append(
+                    value
+                )
+
+            index += 1
+            continue
+
+        # -------------------------------------------------
+        # CONSECUTIVE WORD LIST
+        # -------------------------------------------------
+
+        list_format = metadata.get(
+            "list_format"
+        )
+
+        list_level = metadata.get(
+            "list_level"
+        )
+
+        num_id = metadata.get(
+            "num_id"
+        )
+
+        tag, list_style = _list_style(
+            list_format
+        )
+
+        items = []
+
+        while index < len(
+            source_blocks
+        ):
+
+            candidate = source_blocks[
+                index
+            ]
+
+            candidate_metadata = (
+                _metadata(
+                    candidate
+                )
+            )
+
+            if not candidate_metadata.get(
+                "is_list_item",
+                False,
+            ):
+                break
+
+            # A change in Word numbering identity, nesting
+            # level, or numbering format begins a new list.
+            if (
+                candidate_metadata.get(
+                    "num_id"
+                )
+                != num_id
+                or candidate_metadata.get(
+                    "list_level"
+                )
+                != list_level
+                or candidate_metadata.get(
+                    "list_format"
+                )
+                != list_format
+            ):
+                break
+
+            item_html = (
+                _render_list_item_content(
+                    candidate,
+                    media_registry=(
+                        media_registry
+                    ),
+                )
+            )
+
+            if item_html:
+
+                items.append(
+                    '<li style="margin-bottom: 0.2em;">'
+                    + item_html
+                    + "</li>"
+                )
+
+            index += 1
+
+        if not items:
+            continue
+
+        # Avoid unnecessary extra space after the final
+        # item while retaining readable separation between
+        # the individual Word list entries.
+        items[-1] = items[-1].replace(
+            ' style="margin-bottom: 0.2em;"',
+            "",
+            1,
+        )
+
+        # Preserve Word list indentation even when a list
+        # begins at a deeper numbering level without an
+        # explicit parent list item.
+        #
+        # Some curriculum documents use level 1 primarily
+        # as visual indentation (for example feedback
+        # instruction bullets), so do not invent a parent
+        # <li> merely because list_level > 0.
+
+        try:
+
+            indentation_level = int(
+                list_level
+                or 0
+            )
+
+        except (
+            TypeError,
+            ValueError,
+        ):
+
+            indentation_level = 0
+
+        indentation_level = max(
+            0,
+            indentation_level,
+        )
+
+        padding_left = (
+            2.0
+            + (
+                indentation_level
+                * 1.5
+            )
+        )
+
+        styles = [
+            "margin-top: 0.35em",
+            "margin-bottom: 0.75em",
+            f"padding-left: {padding_left:g}em",
+        ]
+
+        if list_style:
+            styles.append(
+                "list-style-type: "
+                + list_style
+            )
+
+        rendered.append(
+            "<"
+            + tag
+            + ' style="'
+            + "; ".join(styles)
+            + ';">'
+            + "\n"
+            + "\n".join(items)
+            + "\n</"
+            + tag
+            + ">"
+        )
 
     return "\n".join(
         rendered

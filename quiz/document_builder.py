@@ -155,7 +155,11 @@ def _question_numbers(text):
     return []
 
 
-def _content_block(block):
+def _content_block(
+    block,
+    *,
+    omit_inline_images=None,
+):
     """
     Extractor block -> canonical V3 ContentBlock.
 
@@ -203,6 +207,12 @@ def _content_block(block):
                     "",
                 ),
 
+                # Preserve effective Word paragraph
+                # alignment for Canvas rendering.
+                "alignment": block.get(
+                    "alignment"
+                ),
+
                 "runs": list(
                     block.get(
                         "runs",
@@ -225,6 +235,29 @@ def _content_block(block):
                         [],
                     )
                     or []
+                ),
+
+                "is_list_item": bool(
+                    block.get(
+                        "is_list_item",
+                        False,
+                    )
+                ),
+
+                "list_level": block.get(
+                    "list_level"
+                ),
+
+                "num_id": block.get(
+                    "num_id"
+                ),
+
+                "list_format": block.get(
+                    "list_format"
+                ),
+
+                "list_marker": block.get(
+                    "list_marker"
                 ),
             },
         )
@@ -260,6 +293,12 @@ def _content_block(block):
                     "",
                 ),
 
+                # Preserve effective Word paragraph
+                # alignment for Canvas rendering.
+                "alignment": block.get(
+                    "alignment"
+                ),
+
                 "runs": list(
                     block.get(
                         "runs",
@@ -276,12 +315,65 @@ def _content_block(block):
                     or []
                 ),
 
-                "inline_content": list(
-                    block.get(
-                        "inline_content",
-                        [],
+                "inline_content": [
+                    dict(part)
+                    if isinstance(
+                        part,
+                        dict,
                     )
-                    or []
+                    else part
+                    for part in (
+                        block.get(
+                            "inline_content",
+                            [],
+                        )
+                        or []
+                    )
+                    if not (
+                        isinstance(
+                            part,
+                            dict,
+                        )
+                        and part.get(
+                            "kind"
+                        )
+                        == "image"
+                        and (
+                            block.get(
+                                "index"
+                            ),
+                            part.get(
+                                "asset_id"
+                            ),
+                        )
+                        in (
+                            omit_inline_images
+                            or set()
+                        )
+                    )
+                ],
+
+                "is_list_item": bool(
+                    block.get(
+                        "is_list_item",
+                        False,
+                    )
+                ),
+
+                "list_level": block.get(
+                    "list_level"
+                ),
+
+                "num_id": block.get(
+                    "num_id"
+                ),
+
+                "list_format": block.get(
+                    "list_format"
+                ),
+
+                "list_marker": block.get(
+                    "list_marker"
                 ),
             },
         )
@@ -353,6 +445,27 @@ def _content_block(block):
                     )
                 ),
 
+                # Preserve recoverable grouped-drawing
+                # review state through the canonical V3
+                # ContentBlock boundary.
+                "requires_review": bool(
+                    block.get(
+                        "requires_review",
+                        False,
+                    )
+                ),
+
+                "review_reason": block.get(
+                    "review_reason"
+                ),
+
+                "requires_render": bool(
+                    block.get(
+                        "requires_render",
+                        False,
+                    )
+                ),
+
                 "alignment": block.get(
                     "alignment",
                     "left",
@@ -383,6 +496,27 @@ def _content_block(block):
                 "source_index": block.get(
                     "index"
                 ),
+
+                # Preserve rich Word table presentation
+                # metadata for Canvas rendering while the
+                # existing rows field remains available to
+                # parsers and older callers.
+                "rich_rows": block.get(
+                    "rich_rows",
+                    [],
+                ),
+
+                "table_alignment": block.get(
+                    "table_alignment"
+                ),
+
+                "width_twips": block.get(
+                    "width_twips"
+                ),
+
+                "width_inches": block.get(
+                    "width_inches"
+                ),
             },
         )
 
@@ -403,6 +537,12 @@ def _content_block(block):
             metadata={
                 "source_index": block.get(
                     "index"
+                ),
+
+                # Preserve the alignment of the Word
+                # paragraph containing this equation.
+                "alignment": block.get(
+                    "alignment"
                 ),
             },
         )
@@ -823,6 +963,52 @@ def _question_starts(
             re.DOTALL,
         )
 
+        interaction_prefixed_match = None
+
+        # ---------------------------------------------
+        # INTERACTION-PREFIXED NUMBERED QUESTION
+        # ---------------------------------------------
+        #
+        # Keep this synchronized with parser.py.
+        #
+        # Some curriculum DSL documents place an explicit
+        # interaction marker before the numbered prompt:
+        #
+        #     [File Upload] 15. Submit your completed file.
+        #
+        # The parser recognizes this as Question 15. The
+        # canonical builder must recognize the same physical
+        # source block so the question is emitted in source
+        # order rather than falling to the late-question
+        # fallback.
+
+        if numbered_match is None:
+
+            interaction_prefixed_match = re.match(
+                r"^\s*"
+                r"\[\s*"
+                r"File\s+Upload"
+                r"\s*\]"
+                r"\s*"
+                r"(\d+)\.\s+"
+                r"(.+)$",
+                text,
+                re.IGNORECASE
+                | re.DOTALL,
+            )
+
+            if interaction_prefixed_match:
+
+                numbered_match = re.match(
+                    r"^\s*(\d+)\.\s+(.+)$",
+                    (
+                        interaction_prefixed_match.group(1)
+                        + ". "
+                        + interaction_prefixed_match.group(2).strip()
+                    ),
+                    re.DOTALL,
+                )
+
         # ---------------------------------------------
         # EMBEDDED NUMBERED QUESTION
         # ---------------------------------------------
@@ -940,6 +1126,8 @@ def _question_starts(
         if not (
             is_declared_numbered_question
             or is_structural_numbered_question
+            or interaction_prefixed_match
+            is not None
         ):
             continue
 
@@ -1068,6 +1256,11 @@ def _is_strong_question_exit(
     has ended and ordinary document flow has resumed.
 
     Rich content alone is intentionally NOT a boundary.
+
+    High-level Word headings are also strong document
+    section boundaries. Lower-level headings remain
+    eligible for question feedback/content because real
+    curriculum uses them for feedback explanations.
     """
 
     text = _text(
@@ -1076,6 +1269,42 @@ def _is_strong_question_exit(
 
     if not text:
         return False
+
+    # -----------------------------------------------------
+    # HIGH-LEVEL WORD SECTION HEADING
+    # -----------------------------------------------------
+    #
+    # A Heading 1/2/3 after question content represents a
+    # strong transition back to ordinary document flow.
+    #
+    # Do not treat Heading 4+ as an automatic exit:
+    # feedback explanations and other question-owned
+    # content may legitimately use those lower levels.
+
+    if block.get(
+        "type"
+    ) == "heading":
+
+        style = str(
+            block.get(
+                "style",
+                "",
+            )
+            or ""
+        ).strip()
+
+        heading_match = re.match(
+            r"^Heading\s+([1-3])$",
+            style,
+            re.IGNORECASE,
+        )
+
+        if heading_match:
+            return True
+
+    # -----------------------------------------------------
+    # EXPLICIT DOCUMENT TRANSITIONS
+    # -----------------------------------------------------
 
     return bool(
         re.match(
@@ -1088,6 +1317,7 @@ def _is_strong_question_exit(
             re.IGNORECASE,
         )
     )
+
 
 def _question_spans(
     blocks,
@@ -1533,6 +1763,88 @@ def _question_spans(
                 source_index
             )
 
+    # =====================================================
+    # EXPLICIT PARSED FEEDBACK OWNERSHIP
+    # =====================================================
+    #
+    # Question-span boundaries are intentionally
+    # conservative so normal instructional content is not
+    # swallowed by the preceding question.
+    #
+    # The parser, however, may have stronger evidence:
+    #
+    #     feedback_parts = [
+    #         {"source_index": 228, ...},
+    #         {"source_index": 229, ...},
+    #     ]
+    #
+    # Those exact source blocks are already known to belong
+    # to the question and must not leak back into the
+    # ordinary document stream as standalone Text Blocks.
+
+    block_positions_by_source_index = {}
+
+    for block_position, block in enumerate(
+        blocks
+    ):
+
+        block_source_index = block.get(
+            "index"
+        )
+
+        if block_source_index is None:
+            continue
+
+        block_positions_by_source_index.setdefault(
+            block_source_index,
+            [],
+        ).append(
+            block_position
+        )
+
+    for parsed_source_index, question in enumerate(
+        parsed.get(
+            "questions",
+            [],
+        )
+    ):
+
+        for feedback_part in (
+            question.get(
+                "feedback_parts",
+                [],
+            )
+            or []
+        ):
+
+            if not isinstance(
+                feedback_part,
+                dict,
+            ):
+                continue
+
+            feedback_source_index = (
+                feedback_part.get(
+                    "source_index"
+                )
+            )
+
+            if feedback_source_index is None:
+                continue
+
+            for block_position in (
+                block_positions_by_source_index.get(
+                    feedback_source_index,
+                    [],
+                )
+            ):
+
+                consumed[
+                    block_position
+                ] = (
+                    parsed_source_index
+                )
+
     return consumed
 
 
@@ -1619,15 +1931,611 @@ def _make_question(question):
     )
 
 
+def _normalize_figure_caption_order(
+    blocks,
+):
+    """
+    Return canonical content with proven Word figure
+    caption/image pairs placed in Canvas reading order.
+
+    Word may expose:
+
+        Figure N heading
+        Figure N. caption paragraph
+        IMAGE
+        long-description link
+
+    when the caption paragraph and standalone image share
+    the same source occurrence.
+
+    Canvas reading order should instead be:
+
+        Figure N heading
+        IMAGE
+        Figure N. caption paragraph
+        long-description link
+
+    Only an immediately adjacent caption/image pair with
+    the same source index is reordered.
+    """
+
+    blocks = list(
+        blocks
+        or []
+    )
+
+    normalized = []
+
+    index = 0
+
+    while index < len(
+        blocks
+    ):
+
+        current = blocks[
+            index
+        ]
+
+        following = (
+            blocks[index + 1]
+            if index + 1 < len(blocks)
+            else None
+        )
+
+        current_metadata = (
+            getattr(
+                current,
+                "metadata",
+                {},
+            )
+            or {}
+        )
+
+        following_metadata = (
+            getattr(
+                following,
+                "metadata",
+                {},
+            )
+            or {}
+            if following is not None
+            else {}
+        )
+
+        current_text = str(
+            getattr(
+                current,
+                "text",
+                "",
+            )
+            or ""
+        ).strip()
+
+        current_style = str(
+            current_metadata.get(
+                "source_style",
+                "",
+            )
+            or ""
+        ).strip().lower()
+
+        is_figure_caption = (
+            getattr(
+                current,
+                "kind",
+                None,
+            )
+            == "paragraph"
+            and bool(
+                re.match(
+                    r"^figure\s+\d+\s*\.",
+                    current_text,
+                    re.IGNORECASE,
+                )
+            )
+        )
+
+        following_is_image = (
+            following is not None
+            and getattr(
+                following,
+                "kind",
+                None,
+            )
+            == "image"
+        )
+
+        same_source = (
+            current_metadata.get(
+                "source_index"
+            )
+            is not None
+            and current_metadata.get(
+                "source_index"
+            )
+            == following_metadata.get(
+                "source_index"
+            )
+        )
+
+        # Subtitle is supporting Word-format evidence.
+        # The Figure N. text pattern + same source index +
+        # adjacent standalone image are the structural
+        # requirements.
+        if (
+            is_figure_caption
+            and following_is_image
+            and same_source
+        ):
+
+            normalized.append(
+                following
+            )
+
+            normalized.append(
+                current
+            )
+
+            index += 2
+            continue
+
+        normalized.append(
+            current
+        )
+
+        index += 1
+
+    return normalized
+
+
+def _is_procedural_section_start(
+    section,
+):
+    """
+    Return True when a canonical instructional section
+    clearly begins procedural/activity content rather than
+    introductory/background material.
+
+    This intentionally uses structural wording only as a
+    secondary signal after the major Heading 2 split.
+    """
+
+    if not section:
+        return False
+
+    first = section[0]
+
+    if getattr(
+        first,
+        "kind",
+        None,
+    ) != "heading":
+        return False
+
+    text = str(
+        getattr(
+            first,
+            "text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    return bool(
+        re.match(
+            r"^(?:"
+            r"experimental\s+procedures?"
+            r"|procedures?"
+            r"|instructions?"
+            r"|step\s+\d+\s*:"
+            r"|objective\s+\d+\s*:"
+            r")",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _is_mission_objective_heading(
+    block,
+):
+    """
+    Return True when a canonical block begins a major
+    Mission Objective section.
+
+    Mission Objective headings mark the transition from
+    opening mission/instructor context into the activity's
+    instructional body.
+    """
+
+    if getattr(
+        block,
+        "kind",
+        None,
+    ) != "heading":
+        return False
+
+    metadata = (
+        getattr(
+            block,
+            "metadata",
+            {},
+        )
+        or {}
+    )
+
+    is_heading_one = (
+        getattr(
+            block,
+            "level",
+            None,
+        )
+        == 1
+        or str(
+            metadata.get(
+                "source_style",
+                "",
+            )
+            or ""
+        ).strip().lower()
+        == "heading 1"
+    )
+
+    if not is_heading_one:
+        return False
+
+    text = str(
+        getattr(
+            block,
+            "text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    return bool(
+        re.match(
+            r"^mission\s+objective\s+\d+\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
+def _split_opening_mission_context(
+    sections,
+):
+    """
+    Split opening mission/instructor context from the first
+    Mission Objective when both currently occupy the same
+    canonical section.
+
+    Example:
+
+        logo
+        CPO Level
+        greeting
+        mission memo
+        signature
+        Heading 1: Mission Objective 1
+        Heading 1: objective title
+        ...
+
+    becomes:
+
+        opening context
+        Mission Objective 1 instructional body
+
+    This preserves the opening context for Canvas
+    Instructions without swallowing the first objective.
+    """
+
+    sections = [
+        list(section)
+        for section in (
+            sections
+            or []
+        )
+        if section
+    ]
+
+    if not sections:
+        return []
+
+    first = sections[0]
+
+    boundary = None
+
+    for position, block in enumerate(
+        first
+    ):
+
+        if _is_mission_objective_heading(
+            block
+        ):
+
+            boundary = position
+            break
+
+    # No Mission Objective in the opening section, or the
+    # section itself already begins with Mission Objective.
+    if (
+        boundary is None
+        or boundary == 0
+    ):
+        return sections
+
+    before = first[
+        :boundary
+    ]
+
+    objective = first[
+        boundary:
+    ]
+
+    result = []
+
+    if _has_content(
+        before
+    ):
+        result.append(
+            before
+        )
+
+    if _has_content(
+        objective
+    ):
+        result.append(
+            objective
+        )
+
+    result.extend(
+        sections[1:]
+    )
+
+    return result
+
+
+def _merge_opening_introduction_sections(
+    sections,
+):
+    """
+    Merge opening title/context sections into one
+    introduction candidate until procedural/activity
+    content begins.
+
+    Example:
+
+        Heading 1: How does pH affect...?
+        Heading 2: Background
+        background paragraphs
+        Figure 1
+        caption
+
+        Heading 2: Experimental Procedures
+
+    becomes:
+
+        Introduction candidate:
+            Heading 1 + Background content
+
+        Instructional section:
+            Experimental Procedures
+    """
+
+    sections = [
+        list(section)
+        for section in (
+            sections
+            or []
+        )
+        if section
+    ]
+
+    if not sections:
+        return []
+
+    first = sections[0]
+
+    first_block = first[0]
+
+    first_is_heading_one = (
+        getattr(
+            first_block,
+            "kind",
+            None,
+        )
+        == "heading"
+        and (
+            getattr(
+                first_block,
+                "level",
+                None,
+            )
+            == 1
+            or str(
+                (
+                    getattr(
+                        first_block,
+                        "metadata",
+                        {},
+                    )
+                    or {}
+                ).get(
+                    "source_style",
+                    "",
+                )
+                or ""
+            ).strip().lower()
+            == "heading 1"
+        )
+    )
+
+    if not first_is_heading_one:
+        return sections
+
+    introduction = list(
+        first
+    )
+
+    remaining = []
+
+    for section in sections[1:]:
+
+        if _is_procedural_section_start(
+            section
+        ):
+
+            remaining.append(
+                section
+            )
+
+            continue
+
+        if remaining:
+
+            remaining.append(
+                section
+            )
+
+            continue
+
+        introduction.extend(
+            section
+        )
+
+    return [
+        introduction,
+        *remaining,
+    ]
+
+
+def _split_major_instructional_sections(
+    blocks,
+):
+    """
+    Split ordinary instructional content at major Word
+    Heading 2 boundaries while preserving subordinate
+    content inside its parent section.
+
+    The opening content before the first Heading 2 section
+    remains its own section.
+
+    Examples:
+
+        Heading 1: activity question
+        Heading 2: Background
+        paragraphs / figures
+
+        Heading 2: Experimental Procedures
+        overview
+
+        Heading 2: Step 1
+        subordinate content
+
+        Heading 3: Figure 2
+        image / caption
+
+    becomes several coherent sections without splitting
+    figures, captions, Heading 3 subsections, or ordinary
+    paragraphs into separate Text Blocks.
+    """
+
+    blocks = list(
+        blocks
+        or []
+    )
+
+    if not blocks:
+        return []
+
+    sections = []
+    current = []
+
+    for block in blocks:
+
+        metadata = (
+            getattr(
+                block,
+                "metadata",
+                {},
+            )
+            or {}
+        )
+
+        source_style = str(
+            metadata.get(
+                "source_style",
+                "",
+            )
+            or ""
+        ).strip().lower()
+
+        is_major_heading = (
+            getattr(
+                block,
+                "kind",
+                None,
+            )
+            == "heading"
+            and (
+                getattr(
+                    block,
+                    "level",
+                    None,
+                )
+                == 2
+                or source_style
+                == "heading 2"
+            )
+        )
+
+        if (
+            is_major_heading
+            and current
+        ):
+
+            sections.append(
+                current
+            )
+
+            current = []
+
+        current.append(
+            block
+        )
+
+    if current:
+
+        sections.append(
+            current
+        )
+
+    return [
+        section
+        for section in sections
+        if _has_content(
+            section
+        )
+    ]
+
+
 def _make_text_block(
     blocks,
     index,
     requires_review=False,
+    semantic_role=None,
 ):
     metadata = {
         "confidence": "high",
         "source": "document_order",
     }
+
+    if semantic_role:
+
+        metadata[
+            "semantic_role"
+        ] = semantic_role
 
     if requires_review:
 
@@ -1646,9 +2554,170 @@ def _make_text_block(
     return DocumentItem(
         id=f"text_block_{index}",
         type="text_block",
-        content=blocks,
+        content=_normalize_figure_caption_order(
+            blocks
+        ),
         metadata=metadata,
     )
+
+
+def _normalize_visible_text(
+    value,
+):
+    """
+    Normalize rendered/source text for conservative
+    duplicate-content comparisons.
+    """
+
+    value = str(
+        value
+        or ""
+    )
+
+    # Remove HTML markup from V2 rendered content.
+    value = re.sub(
+        r"<[^>]+>",
+        " ",
+        value,
+    )
+
+    # Normalize common HTML entities used by rendered
+    # fallback content.
+    value = (
+        value
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+    )
+
+    value = re.sub(
+        r"\s+",
+        " ",
+        value,
+    )
+
+    return value.strip()
+
+
+def _document_contains_visible_text(
+    document,
+    value,
+):
+    """
+    Return True when meaningful V2 fallback text is
+    already represented in canonical document content.
+
+    This prevents late fallback Stimuli from duplicating
+    instructions that were successfully preserved during
+    the ordered source walk.
+    """
+
+    target = _normalize_visible_text(
+        value
+    )
+
+    if not target:
+        return False
+
+    for item in document.items:
+
+        for block in (
+            getattr(
+                item,
+                "content",
+                [],
+            )
+            or []
+        ):
+
+            candidates = [
+                getattr(
+                    block,
+                    "text",
+                    "",
+                ),
+                getattr(
+                    block,
+                    "html",
+                    "",
+                ),
+            ]
+
+            for candidate in candidates:
+
+                normalized = (
+                    _normalize_visible_text(
+                        candidate
+                    )
+                )
+
+                if (
+                    normalized
+                    and (
+                        target == normalized
+                        or target in normalized
+                        or normalized in target
+                    )
+                ):
+                    return True
+
+    return False
+
+
+def _stimulus_has_meaningful_content(
+    content,
+):
+    """
+    Return True when canonical stimulus content contains
+    visible text or meaningful rich media.
+
+    Blank V2 fallback paragraphs do not count.
+    """
+
+    for block in (
+        content
+        or []
+    ):
+
+        kind = getattr(
+            block,
+            "kind",
+            None,
+        )
+
+        if kind in {
+            "image",
+            "table",
+            "math",
+        }:
+            return True
+
+        text = str(
+            getattr(
+                block,
+                "text",
+                "",
+            )
+            or ""
+        ).strip()
+
+        if text:
+            return True
+
+        html_value = str(
+            getattr(
+                block,
+                "html",
+                "",
+            )
+            or ""
+        ).strip()
+
+        if html_value:
+            return True
+
+    return False
 
 
 def _make_stimulus(
@@ -1670,7 +2739,9 @@ def _make_stimulus(
             )
             or "Shared content"
         ),
-        content=content,
+        content=_normalize_figure_caption_order(
+            content
+        ),
         child_question_ids=list(
             child_question_ids
             or []
@@ -1742,6 +2813,60 @@ def _stimulus_section_start(
     ):
         return reference_index
 
+    # -----------------------------------------------------
+    # ADJACENT DIRECTIONS HEADING
+    # -----------------------------------------------------
+    #
+    # A Word document commonly introduces shared-question
+    # content as:
+    #
+    #     Directions
+    #     Complete questions 8 and 9.
+    #
+    # The Directions heading belongs to the same Canvas
+    # Stimulus. Leaving it behind would create a useless
+    # one-line Text Block immediately before the Stimulus.
+    #
+    # Keep this deliberately local: only the immediately
+    # preceding meaningful block may be absorbed.
+
+    previous_index = (
+        reference_index - 1
+    )
+
+    while previous_index >= 0:
+
+        previous = (
+            pending_content[
+                previous_index
+            ]
+        )
+
+        previous_text = str(
+            previous.text
+            or ""
+        ).strip()
+
+        if not previous_text:
+
+            previous_index -= 1
+            continue
+
+        if (
+            getattr(
+                previous,
+                "kind",
+                None,
+            )
+            == "heading"
+            and previous_text.lower()
+            == "directions"
+        ):
+
+            return previous_index
+
+        break
+
     for index in range(
         reference_index - 1,
         -1,
@@ -1769,6 +2894,166 @@ def _stimulus_section_start(
             return index
 
     return reference_index
+
+
+def _referenced_structural_numbers(
+    blocks,
+):
+    """
+    Recover explicitly referenced numbered Tables/Figures
+    from shared instructional content.
+
+    Examples:
+
+        Analyze Tables 3 and 4.
+        Use Figures 2 and 3.
+
+    Returns:
+
+        {
+            "table": {3, 4},
+            "figure": {2, 3},
+        }
+    """
+
+    references = {
+        "table": set(),
+        "figure": set(),
+    }
+
+    for block in (
+        blocks
+        or []
+    ):
+
+        if getattr(
+            block,
+            "kind",
+            None,
+        ) not in {
+            "paragraph",
+            "heading",
+        }:
+            continue
+
+        text = str(
+            getattr(
+                block,
+                "text",
+                "",
+            )
+            or ""
+        )
+
+        for match in re.finditer(
+            r"\b(Tables?|Figures?)\s+"
+            r"(\d+(?:\s*(?:,|and)\s*\d+)*)",
+            text,
+            re.IGNORECASE,
+        ):
+
+            kind = (
+                "table"
+                if match.group(1)
+                .lower()
+                .startswith("table")
+                else "figure"
+            )
+
+            numbers = re.findall(
+                r"\d+",
+                match.group(2),
+            )
+
+            references[kind].update(
+                int(number)
+                for number in numbers
+            )
+
+    return references
+
+
+def _structural_group_identity(
+    blocks,
+):
+    """
+    Return the numbered Table/Figure represented by a
+    coherent canonical content group.
+
+    The group must begin with a matching structural label,
+    for example:
+
+        Heading 3: Table 4. ...
+        <table>
+
+    or:
+
+        Heading 3: Figure 2
+        <image>
+        caption
+    """
+
+    blocks = list(
+        blocks
+        or []
+    )
+
+    if not blocks:
+        return None
+
+    first = blocks[0]
+
+    if getattr(
+        first,
+        "kind",
+        None,
+    ) != "heading":
+        return None
+
+    text = str(
+        getattr(
+            first,
+            "text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    match = re.match(
+        r"^(Table|Figure)\s+(\d+)\b",
+        text,
+        re.IGNORECASE,
+    )
+
+    if not match:
+        return None
+
+    kind = match.group(1).lower()
+    number = int(
+        match.group(2)
+    )
+
+    required_kind = (
+        "table"
+        if kind == "table"
+        else "image"
+    )
+
+    if not any(
+        getattr(
+            block,
+            "kind",
+            None,
+        )
+        == required_kind
+        for block in blocks[1:]
+    ):
+        return None
+
+    return (
+        kind,
+        number,
+    )
 
 
 def _find_matching_stimulus(
@@ -2096,9 +3381,158 @@ def build_rich_document(
 
     text_counter = 0
 
+    # Canvas Instructions may be sourced from exactly one
+    # opening document region. Later Heading 1 sections are
+    # normal instructional content, not new introductions.
+    introduction_emitted = False
+
     # =====================================================
     # FLUSH ORDINARY CONTENT
     # =====================================================
+
+    def emit_text_sections(
+        content,
+    ):
+        """
+        Emit ordinary instructional content as coherent
+        major sections rather than one oversized Text Block.
+
+        Opening Heading 1/background material is preserved
+        as an introduction candidate. Later major sections
+        remain ordinary instructional Text Blocks.
+        """
+
+        nonlocal text_counter
+        nonlocal introduction_emitted
+
+        sections = (
+            _split_major_instructional_sections(
+                content
+            )
+        )
+
+        # Mission-style documents may begin with a logo,
+        # memo, greeting, and signature before the first
+        # Heading 1 Mission Objective. Separate that true
+        # opening context before applying the older
+        # Heading-1/background normalization.
+        sections = (
+            _split_opening_mission_context(
+                sections
+            )
+        )
+
+        sections = (
+            _merge_opening_introduction_sections(
+                sections
+            )
+        )
+
+        for section_position, section in enumerate(
+            sections
+        ):
+
+            if not _has_content(
+                section
+            ):
+                continue
+
+            first = section[0]
+
+            first_metadata = (
+                getattr(
+                    first,
+                    "metadata",
+                    {},
+                )
+                or {}
+            )
+
+            first_is_heading_one = (
+                getattr(
+                    first,
+                    "kind",
+                    None,
+                )
+                == "heading"
+                and (
+                    getattr(
+                        first,
+                        "level",
+                        None,
+                    )
+                    == 1
+                    or str(
+                        first_metadata.get(
+                            "source_style",
+                            "",
+                        )
+                        or ""
+                    ).strip().lower()
+                    == "heading 1"
+                )
+            )
+
+            next_is_mission_objective = (
+                section_position == 0
+                and len(
+                    sections
+                )
+                > 1
+                and bool(
+                    sections[1]
+                )
+                and _is_mission_objective_heading(
+                    sections[1][0]
+                )
+            )
+
+            semantic_role = None
+
+            if (
+                not introduction_emitted
+                and section_position == 0
+                and (
+                    first_is_heading_one
+                    or next_is_mission_objective
+                )
+            ):
+
+                semantic_role = (
+                    "introduction_candidate"
+                )
+
+                introduction_emitted = True
+
+            text_counter += 1
+
+            rich = _has_rich_content(
+                section
+            )
+
+            document.add_item(
+                _make_text_block(
+                    list(
+                        section
+                    ),
+                    text_counter,
+                    requires_review=rich,
+                    semantic_role=(
+                        semantic_role
+                    ),
+                )
+            )
+
+            if rich:
+
+                document.warnings.append(
+                    (
+                        "Rich content was preserved "
+                        "inside an instructional "
+                        "Text Block."
+                    )
+                )
+
 
     def flush_pending(
         force_text=False,
@@ -2142,40 +3576,15 @@ def build_rich_document(
 
                 # Preserve ordinary document content before
                 # the explicit shared-question instruction
-                # as a Text Block.
+                # as coherent major instructional sections.
 
                 if _has_content(
                     before_stimulus
                 ):
 
-                    text_counter += 1
-
-                    rich = (
-                        _has_rich_content(
-                            before_stimulus
-                        )
+                    emit_text_sections(
+                        before_stimulus
                     )
-
-                    document.add_item(
-                        _make_text_block(
-                            list(
-                                before_stimulus
-                            ),
-                            text_counter,
-                            requires_review=rich,
-                        )
-                    )
-
-                    if rich:
-
-                        document.warnings.append(
-                            (
-                                "Rich content was preserved "
-                                "as a standalone text block "
-                                "before shared question "
-                                "content."
-                            )
-                        )
 
                 # -----------------------------------------
                 # ACTUAL STIMULUS
@@ -2204,31 +3613,109 @@ def build_rich_document(
 
                 return
 
-        text_counter += 1
-
-        rich = _has_rich_content(
+        emit_text_sections(
             pending_content
         )
 
-        document.add_item(
-            _make_text_block(
-                list(
-                    pending_content
-                ),
-                text_counter,
-                requires_review=rich,
+        pending_content = []
+
+    # =====================================================
+    # FIGURE-CAPTION INLINE IMAGE OCCURRENCES
+    # =====================================================
+    #
+    # Word may store a figure as:
+    #
+    #     caption paragraph:
+    #         [inline IMAGE X] Figure N. Caption text...
+    #
+    # while the extractor also emits the same IMAGE X as
+    # its canonical standalone image block.
+    #
+    # For true figure captions, the standalone image owns
+    # the visual. The caption paragraph keeps only its text.
+    #
+    # This differs from ordinary inline icons, where the
+    # paragraph should retain ownership of the image.
+
+    figure_caption_images = set()
+
+    for source_block in blocks:
+
+        if source_block.get(
+            "type"
+        ) != "paragraph":
+            continue
+
+        caption_text = str(
+            source_block.get(
+                "text",
+                "",
+            )
+            or ""
+        ).strip()
+
+        source_style = str(
+            source_block.get(
+                "style",
+                "",
+            )
+            or ""
+        ).strip().lower()
+
+        is_figure_caption = bool(
+            re.match(
+                r"^figure\s+\d+\s*\.",
+                caption_text,
+                re.IGNORECASE,
             )
         )
 
-        if rich:
-            document.warnings.append(
-                "Rich content was preserved as "
-                "a standalone text block because "
-                "no high-confidence question "
-                "association was found."
+        # Word's Subtitle style is strong supporting
+        # evidence in the current curriculum documents,
+        # but the Figure N. text pattern remains the
+        # primary semantic signal.
+        if not is_figure_caption:
+            continue
+
+        source_index = source_block.get(
+            "index"
+        )
+
+        for part in (
+            source_block.get(
+                "inline_content",
+                [],
+            )
+            or []
+        ):
+
+            if not isinstance(
+                part,
+                dict,
+            ):
+                continue
+
+            if part.get(
+                "kind"
+            ) != "image":
+                continue
+
+            asset_id = part.get(
+                "asset_id"
             )
 
-        pending_content = []
+            if (
+                source_index is None
+                or not asset_id
+            ):
+                continue
+
+            figure_caption_images.add(
+                (
+                    source_index,
+                    asset_id,
+                )
+            )
 
     # =====================================================
     # INLINE-OWNED IMAGE OCCURRENCES
@@ -2294,11 +3781,23 @@ def build_rich_document(
             ):
                 continue
 
+            occurrence = (
+                source_index,
+                asset_id,
+            )
+
+            # Figure-caption images are represented by
+            # their canonical standalone image block.
+            # Do not let the caption paragraph suppress
+            # that standalone occurrence.
+            if (
+                occurrence
+                in figure_caption_images
+            ):
+                continue
+
             inline_owned_images.add(
-                (
-                    source_index,
-                    asset_id,
-                )
+                occurrence
             )
 
     # =====================================================
@@ -2496,36 +3995,9 @@ def build_rich_document(
                             before_stimulus
                         ):
 
-                            text_counter += 1
-
-                            rich = (
-                                _has_rich_content(
-                                    before_stimulus
-                                )
+                            emit_text_sections(
+                                before_stimulus
                             )
-
-                            document.add_item(
-                                _make_text_block(
-                                    list(
-                                        before_stimulus
-                                    ),
-                                    text_counter,
-                                    requires_review=rich,
-                                )
-                            )
-
-                            if rich:
-
-                                document.warnings.append(
-                                    (
-                                        "Rich content was "
-                                        "preserved as a "
-                                        "standalone text "
-                                        "block before "
-                                        "shared question "
-                                        "content."
-                                    )
-                                )
 
                         # ---------------------------------
                         # SHARED CONTENT
@@ -2570,14 +4042,94 @@ def build_rich_document(
 
                 else:
 
-                    # Parent stimulus was already emitted.
+                    # -------------------------------------
+                    # ADDITIONAL REFERENCED SHARED CONTENT
+                    # -------------------------------------
                     #
-                    # Any additional pending content belongs
-                    # to normal document flow.
+                    # Shared source material may be
+                    # interleaved with child questions:
+                    #
+                    #     Analyze Tables 3 and 4.
+                    #     Table 3
+                    #     Question 16
+                    #     Table 4
+                    #     Question 17
+                    #
+                    # The Stimulus is emitted when the first
+                    # child question is reached, so Table 4
+                    # appears later in pending_content.
+                    #
+                    # Attach that later structural group only
+                    # when the original Stimulus explicitly
+                    # references the same numbered resource.
+                    # Otherwise preserve normal document flow.
 
-                    flush_pending(
-                        force_text=True
+                    existing_stimulus = next(
+                        (
+                            item
+                            for item in document.items
+                            if (
+                                item.type
+                                == "stimulus"
+                                and item.id
+                                == parent_id
+                            )
+                        ),
+                        None,
                     )
+
+                    group_identity = (
+                        _structural_group_identity(
+                            pending_content
+                        )
+                    )
+
+                    references = (
+                        _referenced_structural_numbers(
+                            (
+                                existing_stimulus.content
+                                if existing_stimulus
+                                is not None
+                                else []
+                            )
+                        )
+                    )
+
+                    should_attach = False
+
+                    if (
+                        existing_stimulus
+                        is not None
+                        and group_identity
+                        is not None
+                    ):
+
+                        (
+                            group_kind,
+                            group_number,
+                        ) = group_identity
+
+                        should_attach = (
+                            group_number
+                            in references.get(
+                                group_kind,
+                                set(),
+                            )
+                        )
+
+                    if should_attach:
+
+                        existing_stimulus.content.extend(
+                            pending_content
+                        )
+
+                        pending_content = []
+
+                    else:
+
+                        flush_pending(
+                            force_text=True
+                        )
 
             else:
 
@@ -2692,7 +4244,10 @@ def build_rich_document(
 
         pending_content.append(
             _content_block(
-                block
+                block,
+                omit_inline_images=(
+                    figure_caption_images
+                ),
             )
         )
 
@@ -2771,6 +4326,28 @@ def build_rich_document(
             or ""
         )
 
+        # The ordered canonical walk may already have
+        # preserved this instruction in its true source
+        # position. In that case the late V2 stimulus is
+        # duplicate fallback metadata, not another Canvas
+        # content item.
+        if _document_contains_visible_text(
+            document,
+            fallback_html,
+        ):
+
+            emitted_stimuli.add(
+                stimulus_id
+            )
+
+            document.warnings.append(
+                f"{stimulus_id} V2 fallback was omitted "
+                "because its content was already preserved "
+                "in canonical document order."
+            )
+
+            continue
+
         content = []
 
         if fallback_html.strip():
@@ -2788,14 +4365,43 @@ def build_rich_document(
                 )
             )
 
+        child_question_ids = (
+            question_ids_by_stimulus.get(
+                stimulus.get("id"),
+                [],
+            )
+            or []
+        )
+
+        # A late V2 fallback with neither valid child
+        # questions nor meaningful visible content is not
+        # a Canvas Stimulus. It is parser residue and must
+        # not create an empty orphan item at the end of the
+        # exported quiz.
+        if (
+            not child_question_ids
+            and not _stimulus_has_meaningful_content(
+                content
+            )
+        ):
+
+            emitted_stimuli.add(
+                stimulus_id
+            )
+
+            document.warnings.append(
+                f"{stimulus_id} was omitted because "
+                "its V2 fallback had no child questions "
+                "and no meaningful content."
+            )
+
+            continue
+
         document.add_item(
             _make_stimulus(
                 stimulus,
                 content,
-                question_ids_by_stimulus.get(
-                    stimulus.get("id"),
-                    [],
-               ),
+                child_question_ids,
             )
         )
 
@@ -2869,6 +4475,68 @@ def build_rich_document(
             if child_id
             not in valid_question_ids
         ]
+
+        # ---------------------------------------------
+        # ZERO-CHILD STIMULUS
+        # ---------------------------------------------
+        #
+        # A Canvas Stimulus exists to provide shared
+        # content for one or more questions. An item with
+        # no canonical child questions must therefore not
+        # survive as an empty/orphan Stimulus.
+        #
+        # Preserve meaningful instructional content as a
+        # Text Block when necessary. If the fallback is
+        # empty, omit it entirely.
+
+        if not valid_children:
+
+            if _stimulus_has_meaningful_content(
+                item.content
+            ):
+
+                item.type = "text_block"
+
+                item.child_question_ids = []
+
+                item.metadata[
+                    "requires_review"
+                ] = True
+
+                item.metadata[
+                    "confidence"
+                ] = "low"
+
+                item.metadata[
+                    "review_reason"
+                ] = (
+                    "Shared content had no valid "
+                    "recognized child questions and "
+                    "was preserved as instructional "
+                    "content."
+                )
+
+                repaired_items.append(
+                    item
+                )
+
+                document.warnings.append(
+                    item.metadata[
+                        "review_reason"
+                    ]
+                )
+
+            else:
+
+                document.warnings.append(
+                    (
+                        f"{item.id} was omitted because "
+                        "it had no valid child questions "
+                        "and no meaningful content."
+                    )
+                )
+
+            continue
 
         # ---------------------------------------------
         # COMPLETELY VALID STIMULUS

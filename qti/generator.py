@@ -2273,6 +2273,28 @@ def generate_assessment_xml(
 
             if item_type == "text_block":
 
+                metadata = (
+                    getattr(
+                        document_item,
+                        "metadata",
+                        {},
+                    )
+                    or {}
+                )
+
+                # The opening introduction is exported
+                # through assessment_meta.xml as Canvas
+                # New Quiz Instructions. Do not duplicate
+                # it as a gray text-only question item.
+                if (
+                    metadata.get(
+                        "semantic_role"
+                    )
+                    == "introduction_candidate"
+                ):
+
+                    continue
+
                 items.append(
                     generate_text_block_xml(
                         document_item,

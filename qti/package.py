@@ -8,6 +8,8 @@ from datetime import date
 
 from quiz.normalizer import normalize_quiz
 from qti.generator import generate_assessment_xml
+from qti.rich_content import render_content_blocks
+
 from qti.assessment_meta import (
     generate_assessment_meta_xml,
 )
@@ -274,6 +276,79 @@ def create_qti_package(
     media_registry = MediaRegistry(
         assets
     )
+
+    # -----------------------------------------------------
+    # CANVAS QUIZ INSTRUCTIONS
+    # -----------------------------------------------------
+    #
+    # The canonical rich-document builder identifies the
+    # opening instructional material with:
+    #
+    #     semantic_role = "introduction_candidate"
+    #
+    # Canvas New Quizzes stores this content in the quiz
+    # Instructions field, represented by the assessment
+    # metadata <description> value.
+    #
+    # Render the introduction through the same rich-content
+    # pipeline as Text Blocks so formatting, links, figures,
+    # captions, math, and packaged media remain consistent.
+
+    introduction_items = []
+
+    if ordered_items is not None:
+
+        introduction_items = [
+            item
+            for item in ordered_items
+            if (
+                getattr(
+                    item,
+                    "type",
+                    None,
+                )
+                == "text_block"
+                and (
+                    getattr(
+                        item,
+                        "metadata",
+                        {},
+                    )
+                    or {}
+                ).get(
+                    "semantic_role"
+                )
+                == "introduction_candidate"
+            )
+        ]
+
+    if len(
+        introduction_items
+    ) > 1:
+
+        raise ValueError(
+            "Canonical document contains multiple "
+            "introduction candidates."
+        )
+
+    if introduction_items:
+
+        introduction_html = (
+            render_content_blocks(
+                introduction_items[
+                    0
+                ].content,
+                media_registry=(
+                    media_registry
+                ),
+            )
+        )
+
+        if introduction_html.strip():
+
+            final_settings[
+                "description"
+            ] = introduction_html
 
     # -----------------------------------------------------
     # ASSESSMENT XML

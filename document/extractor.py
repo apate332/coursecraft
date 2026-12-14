@@ -12,6 +12,7 @@ from document.image_extractor import (
     paragraph_has_image,
     extract_images_from_paragraph,
     drawing_relationship_id,
+    _paragraph_alignment,
 )
 
 
@@ -295,10 +296,96 @@ def _paragraph_inline_content(
 
             if run_text:
 
+                # Preserve Word run formatting directly on
+                # the source-ordered inline representation.
+                #
+                # QTI rich-content rendering consumes
+                # inline_content, so formatting must travel
+                # with the exact text occurrence rather than
+                # only living in the parallel runs list.
+
+                run_properties = child.find(
+                    qn("w:rPr")
+                )
+
+                def has_run_property(
+                    name,
+                ):
+                    if run_properties is None:
+                        return False
+
+                    node = run_properties.find(
+                        qn(
+                            "w:" + name
+                        )
+                    )
+
+                    if node is None:
+                        return False
+
+                    value = node.get(
+                        qn("w:val")
+                    )
+
+                    return str(
+                        value
+                        or "true"
+                    ).lower() not in (
+                        "0",
+                        "false",
+                        "off",
+                        "none",
+                    )
+
                 content.append(
                     {
                         "kind": "text",
                         "text": run_text,
+                        "bold": has_run_property(
+                            "b"
+                        ),
+                        "italic": has_run_property(
+                            "i"
+                        ),
+                        "underline": (
+                            has_run_property(
+                                "u"
+                            )
+                        ),
+                        "superscript": (
+                            run_properties is not None
+                            and (
+                                run_properties.find(
+                                    qn("w:vertAlign")
+                                )
+                                is not None
+                            )
+                            and (
+                                run_properties.find(
+                                    qn("w:vertAlign")
+                                ).get(
+                                    qn("w:val")
+                                )
+                                == "superscript"
+                            )
+                        ),
+                        "subscript": (
+                            run_properties is not None
+                            and (
+                                run_properties.find(
+                                    qn("w:vertAlign")
+                                )
+                                is not None
+                            )
+                            and (
+                                run_properties.find(
+                                    qn("w:vertAlign")
+                                ).get(
+                                    qn("w:val")
+                                )
+                                == "subscript"
+                            )
+                        ),
                     }
                 )
 
@@ -358,6 +445,169 @@ def _paragraph_inline_content(
     return content
 
 
+def _word_list_definition(
+    paragraph,
+    num_id,
+    list_level,
+):
+    """
+    Resolve a paragraph's document-local Word numbering
+    definition.
+
+    Word numId values are meaningful only inside the DOCX
+    that owns them.
+
+    Returns the numbering format and marker for the
+    paragraph's exact list level.
+    """
+
+    if num_id is None:
+
+        return {
+            "list_format": None,
+            "list_marker": None,
+        }
+
+    level = (
+        list_level
+        if list_level is not None
+        else 0
+    )
+
+    try:
+
+        numbering = (
+            paragraph.part.numbering_part
+            .element
+        )
+
+        # The numbering root is a python-docx
+        # BaseOxmlElement, so its xpath() method already
+        # understands the Word namespace.
+
+        num_nodes = numbering.xpath(
+            "./w:num[@w:numId='"
+            + str(num_id)
+            + "']"
+        )
+
+        if not num_nodes:
+
+            return {
+                "list_format": None,
+                "list_marker": None,
+            }
+
+        abstract_id_node = (
+            num_nodes[0].find(
+                qn("w:abstractNumId")
+            )
+        )
+
+        if abstract_id_node is None:
+
+            return {
+                "list_format": None,
+                "list_marker": None,
+            }
+
+        abstract_id = (
+            abstract_id_node.get(
+                qn("w:val")
+            )
+        )
+
+        if abstract_id is None:
+
+            return {
+                "list_format": None,
+                "list_marker": None,
+            }
+
+        abstract_nodes = numbering.xpath(
+            "./w:abstractNum"
+            "[@w:abstractNumId='"
+            + str(abstract_id)
+            + "']"
+        )
+
+        if not abstract_nodes:
+
+            return {
+                "list_format": None,
+                "list_marker": None,
+            }
+
+        level_node = None
+
+        for candidate in (
+            abstract_nodes[0].findall(
+                qn("w:lvl")
+            )
+        ):
+
+            candidate_level = (
+                candidate.get(
+                    qn("w:ilvl")
+                )
+            )
+
+            if (
+                str(candidate_level)
+                == str(level)
+            ):
+
+                level_node = candidate
+                break
+
+        if level_node is None:
+
+            return {
+                "list_format": None,
+                "list_marker": None,
+            }
+
+        format_node = level_node.find(
+            qn("w:numFmt")
+        )
+
+        marker_node = level_node.find(
+            qn("w:lvlText")
+        )
+
+        list_format = (
+            format_node.get(
+                qn("w:val")
+            )
+            if format_node is not None
+            else None
+        )
+
+        list_marker = (
+            marker_node.get(
+                qn("w:val")
+            )
+            if marker_node is not None
+            else None
+        )
+
+        return {
+            "list_format": list_format,
+            "list_marker": list_marker,
+        }
+
+    except Exception:
+
+        # Numbering metadata is formatting information.
+        # An unusual numbering definition must not prevent
+        # CourseCraft from processing the document.
+
+        return {
+            "list_format": None,
+            "list_marker": None,
+        }
+
+
 def _paragraph_list_info(
     paragraph,
 ):
@@ -394,6 +644,8 @@ def _paragraph_list_info(
             "is_list_item": False,
             "list_level": None,
             "num_id": None,
+            "list_format": None,
+            "list_marker": None,
         }
 
     num_properties = (
@@ -406,6 +658,8 @@ def _paragraph_list_info(
             "is_list_item": False,
             "list_level": None,
             "num_id": None,
+            "list_format": None,
+            "list_marker": None,
         }
 
     list_level = None
@@ -447,11 +701,190 @@ def _paragraph_list_info(
 
             num_id = None
 
+    list_definition = (
+        _word_list_definition(
+            paragraph,
+            num_id,
+            list_level,
+        )
+    )
+
     return {
         "is_list_item": True,
         "list_level": list_level,
         "num_id": num_id,
+        "list_format": (
+            list_definition[
+                "list_format"
+            ]
+        ),
+        "list_marker": (
+            list_definition[
+                "list_marker"
+            ]
+        ),
     }
+
+def _table_alignment(
+    table,
+):
+    """
+    Normalize Word table justification for Canvas.
+    """
+
+    value = table.alignment
+
+    if value is None:
+        return None
+
+    name = str(value).lower()
+
+    if "center" in name:
+        return "center"
+
+    if "right" in name:
+        return "right"
+
+    if "left" in name:
+        return "left"
+
+    return None
+
+
+def _table_width_twips(
+    table,
+):
+    """
+    Read explicit Word table width in twips/dxa.
+
+    Use the underlying XML because python-docx does not
+    expose w:tblW consistently across versions.
+    """
+
+    tbl_pr = table._tbl.tblPr
+
+    if tbl_pr is None:
+        return None
+
+    tbl_w = tbl_pr.find(
+        qn("w:tblW")
+    )
+
+    if tbl_w is None:
+        return None
+
+    width_type = str(
+        tbl_w.get(
+            qn("w:type")
+        )
+        or ""
+    ).lower()
+
+    if width_type != "dxa":
+        return None
+
+    value = tbl_w.get(
+        qn("w:w")
+    )
+
+    try:
+        return float(
+            value
+        )
+    except (
+        TypeError,
+        ValueError,
+    ):
+        return None
+
+def _table_cell_info(
+    cell,
+):
+    """
+    Preserve presentation metadata for one Word table cell
+    while retaining the existing simple rows contract.
+    """
+
+    paragraphs = list(
+        cell.paragraphs
+    )
+
+    alignment = None
+
+    for paragraph in paragraphs:
+
+        candidate = (
+            _paragraph_alignment(
+                paragraph
+            )
+        )
+
+        if candidate is not None:
+            alignment = candidate
+            break
+
+    runs = []
+
+    for paragraph in paragraphs:
+
+        for run in paragraph.runs:
+
+            if not run.text:
+                continue
+
+            runs.append(
+                {
+                    "text": run.text,
+                    "bold": run.bold,
+                    "italic": run.italic,
+                }
+            )
+
+    meaningful_runs = [
+        run
+        for run in runs
+        if str(
+            run.get(
+                "text",
+                ""
+            )
+        ).strip()
+    ]
+
+    all_bold = bool(
+        meaningful_runs
+    ) and all(
+        run.get("bold") is True
+        for run in meaningful_runs
+    )
+
+    vertical = (
+        str(
+            cell.vertical_alignment
+            or ""
+        )
+        .lower()
+    )
+
+    if "center" in vertical:
+        vertical_alignment = "middle"
+    elif "bottom" in vertical:
+        vertical_alignment = "bottom"
+    elif "top" in vertical:
+        vertical_alignment = "top"
+    else:
+        vertical_alignment = None
+
+    return {
+        "text": cell.text.strip(),
+        "alignment": alignment,
+        "vertical_alignment": (
+            vertical_alignment
+        ),
+        "bold": all_bold,
+        "runs": runs,
+    }
+
 
 def _extract_document(
     file_path,
@@ -494,6 +927,15 @@ def _extract_document(
 
             style = (
                 _paragraph_style(
+                    block
+                )
+            )
+
+            # Resolve effective Word alignment once for
+            # every paragraph. This includes direct
+            # formatting and inherited style alignment.
+            paragraph_alignment = (
+                _paragraph_alignment(
                     block
                 )
             )
@@ -554,6 +996,14 @@ def _extract_document(
                         ),
 
                         # -----------------------------
+                        # WORD PARAGRAPH ALIGNMENT
+                        # -----------------------------
+
+                        "alignment": (
+                            paragraph_alignment
+                        ),
+
+                        # -----------------------------
                         # WORD RUN FORMATTING
                         # -----------------------------
 
@@ -596,6 +1046,18 @@ def _extract_document(
                         "num_id": (
                             list_info[
                                 "num_id"
+                            ]
+                        ),
+
+                        "list_format": (
+                            list_info[
+                                "list_format"
+                            ]
+                        ),
+
+                        "list_marker": (
+                            list_info[
+                                "list_marker"
                             ]
                         ),
                     }
@@ -647,6 +1109,13 @@ def _extract_document(
                             "text": equation.get(
                                 "text",
                                 "",
+                            ),
+
+                            # Preserve the alignment of the
+                            # Word paragraph containing this
+                            # equation.
+                            "alignment": (
+                                paragraph_alignment
                             ),
                         }
                     )
@@ -1052,6 +1521,7 @@ def _extract_document(
             )
 
             rows = []
+            rich_rows = []
 
             content.append(
                 f"\n[{table_id}]"
@@ -1060,13 +1530,31 @@ def _extract_document(
             for row in block.rows:
 
                 cells = []
+                rich_cells = []
 
                 for cell in row.cells:
-                    cells.append(
+
+                    cell_text = (
                         cell.text.strip()
                     )
 
-                rows.append(cells)
+                    cells.append(
+                        cell_text
+                    )
+
+                    rich_cells.append(
+                        _table_cell_info(
+                            cell
+                        )
+                    )
+
+                rows.append(
+                    cells
+                )
+
+                rich_rows.append(
+                    rich_cells
+                )
 
                 # Kept only for compatibility with the
                 # current AI path.
@@ -1078,14 +1566,43 @@ def _extract_document(
                 f"[END {table_id}]\n"
             )
 
-            # The new parser receives the REAL rows/cells,
-            # not the pipe-separated representation.
+            table_width_twips = (
+                _table_width_twips(
+                    block
+                )
+            )
+
             blocks.append(
                 {
                     "index": block_index,
                     "type": "table",
                     "id": table_id,
+
+                    # Existing parser compatibility.
                     "rows": rows,
+
+                    # Rich presentation metadata.
+                    "rich_rows": rich_rows,
+
+                    "table_alignment": (
+                        _table_alignment(
+                            block
+                        )
+                    ),
+
+                    "width_twips": (
+                        table_width_twips
+                    ),
+
+                    "width_inches": (
+                        (
+                            table_width_twips
+                            / 1440.0
+                        )
+                        if table_width_twips
+                        is not None
+                        else None
+                    ),
                 }
             )
 
