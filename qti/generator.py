@@ -1270,9 +1270,76 @@ def generate_stimulus_xml(
             )
         )
 
+        # ---------------------------------------------
+        # CANVAS STIMULUS TITLE DEDUPLICATION
+        # ---------------------------------------------
+        #
+        # Canvas displays the Stimulus title separately
+        # above the rich-content body.
+        #
+        # Canonical source content may legitimately begin
+        # with the same Word heading used as the Stimulus
+        # title:
+        #
+        #     title:
+        #         Step 1: Calculate...
+        #
+        #     content[0]:
+        #         Heading: Step 1: Calculate...
+        #
+        # Rendering both produces a duplicate heading in
+        # Canvas. Suppress only the first body heading when
+        # it exactly matches the Canvas Stimulus title.
+        #
+        # Do not remove different headings such as
+        # "Directions".
+
+        stimulus_content = list(
+            stimulus.content
+            or []
+        )
+
+        if stimulus_content:
+
+            first_block = (
+                stimulus_content[0]
+            )
+
+            first_kind = str(
+                getattr(
+                    first_block,
+                    "kind",
+                    "",
+                )
+                or ""
+            ).strip().lower()
+
+            first_text = str(
+                getattr(
+                    first_block,
+                    "text",
+                    "",
+                )
+                or ""
+            ).strip()
+
+            if (
+                first_kind == "heading"
+                and first_text
+                and first_text
+                == str(
+                    title
+                    or ""
+                ).strip()
+            ):
+
+                stimulus_content = (
+                    stimulus_content[1:]
+                )
+
         content = (
             render_content_blocks(
-                stimulus.content,
+                stimulus_content,
                 media_registry=(
                     media_registry
                 ),

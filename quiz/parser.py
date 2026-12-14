@@ -1300,19 +1300,42 @@ def _split_answers(value):
 
 
 def _normalize_answer_token(value):
+    """
+    Normalize answer text for comparison without changing
+    its instructional meaning.
+
+    Ignore presentation-only wrappers and terminal
+    punctuation so equivalent source forms match:
+
+        Answer: example
+        example.
+        (A)
+        A.
+    """
+
     value = str(
         value
         or ""
     ).strip()
 
+    # Remove optional surrounding answer-token wrappers.
     value = re.sub(
-        r"^[\(\[]?",
+        r"^[\(\[]",
         "",
         value,
     )
 
     value = re.sub(
-        r"[\)\]\.\:]$",
+        r"[\)\]]$",
+        "",
+        value,
+    )
+
+    # Terminal punctuation is not semantically meaningful
+    # when matching a feedback answer to an existing
+    # selected-response choice.
+    value = re.sub(
+        r"[\.:]+$",
         "",
         value,
     )
@@ -1400,12 +1423,14 @@ def _apply_correct_answer(
         # Text answer.
         for choice in choices:
 
-            choice_text = str(
-                choice.get(
-                    "text",
-                    "",
+            choice_text = (
+                _normalize_answer_token(
+                    choice.get(
+                        "text",
+                        "",
+                    )
                 )
-            ).strip()
+            )
 
             if (
                 choice_text.casefold()
@@ -1420,7 +1445,16 @@ def _apply_correct_answer(
 
                 break
 
-    if matched == 0:
+    if (
+        matched == 0
+        and not any(
+            choice.get(
+                "correct",
+                False,
+            )
+            for choice in choices
+        )
+    ):
 
         _append_review_reason(
             question,
@@ -3183,29 +3217,78 @@ def parse_structured_document(
 
     title = None
 
+    # -----------------------------------------------------
+    # EXPLICIT WORD TITLE
+    # -----------------------------------------------------
+    #
+    # A Word Heading 1 is structural document content, not
+    # automatically the quiz title.
+    #
+    # Example:
+    #
+    #     Mission Objective 1
+    #
+    # is a body heading in curriculum documents and must
+    # remain in the instructional content.
+    #
+    # Prefer only Word's explicit Title style as document
+    # title metadata.
+
     for block in blocks:
 
-        if (
+        source_style = str(
             block.get(
-                "type"
+                "style",
+                "",
             )
-            == "heading"
-        ):
+            or ""
+        ).strip().lower()
 
-            candidate = str(
-                block.get(
-                    "text",
-                    "",
-                )
-                or ""
-            ).strip()
+        if source_style != "title":
+            continue
 
-            if candidate:
+        candidate = str(
+            block.get(
+                "text",
+                "",
+            )
+            or ""
+        ).strip()
 
-                title = candidate
-                break
+        if candidate:
+
+            title = candidate
+            break
+
+    # -----------------------------------------------------
+    # SOURCE FILENAME FALLBACK
+    # -----------------------------------------------------
 
     if title is None:
+
+        source_filename = str(
+            extracted.get(
+                "source_filename",
+                "",
+            )
+            or ""
+        ).strip()
+
+        if source_filename:
+
+            title = source_filename
+
+            if title.lower().endswith(
+                ".docx"
+            ):
+
+                title = title[:-5].strip()
+
+    # -----------------------------------------------------
+    # FINAL FALLBACK
+    # -----------------------------------------------------
+
+    if not title:
 
         title = (
             "CourseCraft Quiz"

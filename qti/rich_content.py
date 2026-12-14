@@ -1036,6 +1036,50 @@ def _image_html(
             f"width: {width:g}in"
         )
 
+    # -----------------------------------------------------
+    # BLOCK IMAGE ALIGNMENT
+    # -----------------------------------------------------
+    #
+    # text-align on the parent does not horizontally center
+    # a fixed-width block-level <img>. Canvas therefore
+    # displays a centered Word figure at the left edge even
+    # when its wrapper uses text-align: center.
+    #
+    # Preserve actual Word block-image alignment with
+    # margins on the image itself.
+    #
+    # Do not apply these margins to inline equation/icon
+    # images.
+
+    if not inline:
+
+        if alignment == "center":
+
+            styles.extend(
+                [
+                    "margin-left: auto",
+                    "margin-right: auto",
+                ]
+            )
+
+        elif alignment == "right":
+
+            styles.extend(
+                [
+                    "margin-left: auto",
+                    "margin-right: 0",
+                ]
+            )
+
+        else:
+
+            styles.extend(
+                [
+                    "margin-left: 0",
+                    "margin-right: auto",
+                ]
+            )
+
     # Add the style to the image produced by media.py.
 
     if styles:

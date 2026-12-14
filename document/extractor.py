@@ -1,3 +1,4 @@
+import os
 from docx import Document
 from docx.oxml.ns import qn
 from docx.table import Table
@@ -1767,6 +1768,15 @@ def _extract_document(
         "content": "\n".join(content),
         "assets": assets,
         "blocks": blocks,
+
+        # Preserve source-document identity for downstream
+        # metadata such as the Canvas quiz title.
+        #
+        # Keep only the filename rather than exposing the
+        # local filesystem path to the quiz model.
+        "source_filename": os.path.basename(
+            str(file_path)
+        ),
     }
 
     if include_assets or include_blocks:
