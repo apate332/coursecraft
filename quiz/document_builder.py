@@ -1438,6 +1438,22 @@ def _question_spans(
 
         source_state = "question"
 
+        # Track whether this feedback region uses Word
+        # Heading 5 styling.
+        #
+        # Existing curriculum may style:
+        #
+        #     Feedback:
+        #     Answer: ...
+        #     explanation...
+        #
+        # entirely as Heading 5, followed by ordinary
+        # closing/instructional prose. The parser already
+        # treats the first unrelated normal paragraph as
+        # the return to document flow. Question source-span
+        # ownership must make the same decision.
+        feedback_uses_heading_style = False
+
         # -------------------------------------------------
         # SEARCH FOR EARLIER DOCUMENT BOUNDARY
         # -------------------------------------------------
@@ -1561,6 +1577,139 @@ def _question_spans(
                 break
 
             # ---------------------------------------------
+            # HEADING-STYLED FEEDBACK → DOCUMENT FLOW
+            # ---------------------------------------------
+            #
+            # Keep source-span ownership synchronized with
+            # parser.py.
+            #
+            # Some curriculum styles the entire feedback
+            # region as Heading 5 and then returns to Normal
+            # style for closing/instructional prose.
+            #
+            # Preserve normal paragraphs inside feedback
+            # only when they are structurally tied to rich
+            # feedback media:
+            #
+            #   normal paragraph -> rich media
+            #
+            # or:
+            #
+            #   rich media -> normal paragraph
+            #              -> Heading 5 feedback
+            #
+            # Otherwise the first Normal paragraph after an
+            # established Heading-5 feedback region returns
+            # to ordinary document flow.
+
+            candidate_style = str(
+                candidate.get(
+                    "style"
+                )
+                or ""
+            ).strip()
+
+            candidate_is_heading_5 = bool(
+                candidate_type == "heading"
+                and re.match(
+                    r"^Heading\s+5$",
+                    candidate_style,
+                    re.IGNORECASE,
+                )
+            )
+
+            previous_block = (
+                blocks[
+                    index - 1
+                ]
+                if index - 1
+                >= start_index
+                else None
+            )
+
+            previous_is_rich_media = bool(
+                previous_block is not None
+                and previous_block.get(
+                    "type"
+                )
+                in {
+                    "image",
+                    "table",
+                    "math",
+                }
+            )
+
+            next_is_rich_media = bool(
+                next_block is not None
+                and next_block.get(
+                    "type"
+                )
+                in {
+                    "image",
+                    "table",
+                    "math",
+                }
+            )
+
+            next_style = (
+                str(
+                    next_block.get(
+                        "style"
+                    )
+                    or ""
+                ).strip()
+                if next_block is not None
+                else ""
+            )
+
+            next_is_heading_5 = bool(
+                next_block is not None
+                and next_block.get(
+                    "type"
+                )
+                == "heading"
+                and re.match(
+                    r"^Heading\s+5$",
+                    next_style,
+                    re.IGNORECASE,
+                )
+            )
+
+            paragraph_continues_feedback = bool(
+                candidate_type == "paragraph"
+                and (
+                    next_is_rich_media
+                    or (
+                        previous_is_rich_media
+                        and next_is_heading_5
+                    )
+                )
+            )
+
+            if (
+                source_state
+                == "feedback"
+                and feedback_uses_heading_style
+                and candidate_type
+                == "paragraph"
+                and not paragraph_continues_feedback
+            ):
+
+                end_index = (
+                    index
+                )
+
+                break
+
+            if (
+                source_state
+                == "feedback"
+                and candidate_is_heading_5
+            ):
+
+                feedback_uses_heading_style = True
+
+            # ---------------------------------------------
             # FEEDBACK STATE
             # ---------------------------------------------
 
@@ -1569,6 +1718,26 @@ def _question_spans(
             ):
 
                 source_state = "feedback"
+
+                # The Feedback marker itself does not prove
+                # that the feedback BODY uses Heading 5.
+                #
+                # Two real source patterns exist:
+                #
+                #   Feedback        Heading 5
+                #   Answer/body     Normal
+                #
+                # and:
+                #
+                #   Feedback        Heading 5
+                #   Answer/body     Heading 5
+                #   explanation    Heading 5
+                #
+                # Establish heading-styled feedback only
+                # from subsequent feedback content.
+
+                feedback_uses_heading_style = False
+
                 continue
 
             # ---------------------------------------------
