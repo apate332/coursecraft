@@ -836,6 +836,26 @@ if st.session_state.workspace == "Create":
                 )
 
                 # =========================================
+                # ORIGINAL SOURCE DOCUMENT IDENTITY
+                # =========================================
+                #
+                # Streamlit stores the uploaded DOCX in a
+                # temporary local file so python-docx and
+                # grouped-drawing processing can read it.
+                #
+                # That temporary filename is an
+                # implementation detail and must never
+                # become the Canvas quiz title or exported
+                # package name.
+                #
+                # Preserve the actual filename selected by
+                # the user for downstream quiz metadata.
+
+                extracted[
+                    "source_filename"
+                ] = uploaded_file.name
+
+                # =========================================
                 # CLOUD-SAFE GROUPED WORD DRAWINGS
                 # =========================================
                 #
@@ -868,6 +888,25 @@ if st.session_state.workspace == "Create":
                     ]
                 )
 
+                # =========================================
+                # DOCUMENT-LEVEL REVIEW ISSUES
+                # =========================================
+                #
+                # Recoverable source-document problems
+                # should survive analysis and appear in
+                # Review/Validate rather than terminating
+                # the entire quiz conversion.
+
+                st.session_state.document_review_issues = (
+                    list(
+                        grouped_diagnostics.get(
+                            "review_issues",
+                            [],
+                        )
+                        or []
+                    )
+                )
+
                 grouped_count = (
                     grouped_diagnostics.get(
                         "grouped_drawings",
@@ -882,6 +921,24 @@ if st.session_state.workspace == "Create":
                         f"{grouped_diagnostics.get('final_rendered', 0)} "
                         "complex Word graphic(s)."
                     )
+
+                    grouped_review_issues = (
+                        grouped_diagnostics.get(
+                            "review_issues",
+                            [],
+                        )
+                        or []
+                    )
+
+                    if grouped_review_issues:
+
+                        status.write(
+                            "Found "
+                            f"{len(grouped_review_issues)} "
+                            "graphic(s) that need review. "
+                            "The rest of the document will "
+                            "continue processing."
+                        )
 
                     if grouped_diagnostics.get(
                         "second_pass_required"
@@ -1187,6 +1244,89 @@ elif st.session_state.workspace == "Review":
         if auto_fixes:
             st.info(f"CourseCraft corrected {auto_fixes} structural answer/type issue(s) before review.")
 
+        # =============================================
+        # DOCUMENT-LEVEL REVIEW
+        # =============================================
+        #
+        # Questions are not the only source content that
+        # may need instructor/designer review. Preserve
+        # recoverable document issues here so the reviewer
+        # sees them before attempting validation/export.
+
+        document_review_issues = (
+            st.session_state.get(
+                "document_review_issues",
+                [],
+            )
+            or []
+        )
+
+        if document_review_issues:
+
+            st.markdown("### Document review")
+
+            issue_count = len(
+                document_review_issues
+            )
+
+            st.warning(
+                f"{issue_count} document item"
+                + (
+                    " needs"
+                    if issue_count == 1
+                    else "s need"
+                )
+                + " review before export."
+            )
+
+            for issue in document_review_issues:
+
+                asset_id = (
+                    issue.get(
+                        "asset_id"
+                    )
+                    or "Word graphic"
+                )
+
+                source_index = issue.get(
+                    "source_index"
+                )
+
+                message = (
+                    issue.get(
+                        "message"
+                    )
+                    or (
+                        "CourseCraft could not fully "
+                        "process this source item."
+                    )
+                )
+
+                with st.container(
+                    border=True
+                ):
+
+                    st.markdown(
+                        f"**{asset_id}**"
+                    )
+
+                    st.write(
+                        message
+                    )
+
+                    if source_index is not None:
+
+                        st.caption(
+                            "Source location: "
+                            f"{source_index}"
+                        )
+
+                    st.caption(
+                        "This item must be reviewed "
+                        "before the Canvas package "
+                        "can be exported."
+                    )
+
         left, right = st.columns([1, 2.35], gap="large")
         with left:
             st.subheader("Questions")
@@ -1422,10 +1562,116 @@ elif st.session_state.workspace == "Review":
                 key=f"prompt_{question_ui_id}",
             )
 
-            if qtype in {
-                "multiple_choice",
-                "multiple_answer",
-            }:
+            if qtype == "multiple_choice":
+
+                st.subheader(
+                    "Answer choices"
+                )
+
+                choices = (
+                    question.get(
+                        "choices"
+                    )
+                    or []
+                )
+
+                if not choices:
+
+                    st.error(
+                        "No answer choices were "
+                        "detected for this question."
+                    )
+
+                else:
+
+                    for index, choice in enumerate(
+                        choices
+                    ):
+
+                        choice[
+                            "text"
+                        ] = st.text_input(
+                            f"Choice {index + 1}",
+                            value=choice.get(
+                                "text",
+                                "",
+                            ),
+                            key=(
+                                f"choice_"
+                                f"{question_ui_id}_"
+                                f"{index}"
+                            ),
+                        )
+
+                    correct_index = next(
+                        (
+                            index
+                            for index, choice
+                            in enumerate(choices)
+                            if choice.get(
+                                "correct"
+                            )
+                        ),
+                        None,
+                    )
+
+                    answer_options = [
+                        None,
+                        *range(
+                            len(choices)
+                        ),
+                    ]
+
+                    selected_index = st.radio(
+                        "Correct answer",
+                        options=answer_options,
+                        index=(
+                            answer_options.index(
+                                correct_index
+                            )
+                            if correct_index
+                            in answer_options
+                            else 0
+                        ),
+                        format_func=lambda value: (
+                            "Select the correct answer"
+                            if value is None
+                            else (
+                                f"{value + 1}. "
+                                + str(
+                                    choices[
+                                        value
+                                    ].get(
+                                        "text",
+                                        "",
+                                    )
+                                )
+                            )
+                        ),
+                        key=(
+                            f"correct_answer_"
+                            f"{question_ui_id}"
+                        ),
+                    )
+
+                    for index, choice in enumerate(
+                        choices
+                    ):
+
+                        choice[
+                            "correct"
+                        ] = (
+                            selected_index
+                            is not None
+                            and index
+                            == selected_index
+                        )
+
+                refresh_question_review_state(
+                    question
+                )
+
+            elif qtype == "multiple_answer":
 
                 st.subheader(
                     "Answer choices"
@@ -1469,7 +1715,7 @@ elif st.session_state.workspace == "Review":
                             ),
                             key=(
                                 f"choice_"
-                                f"{number}_"
+                                f"{question_ui_id}_"
                                 f"{index}"
                             ),
                         )
@@ -1487,7 +1733,7 @@ elif st.session_state.workspace == "Review":
                             ),
                             key=(
                                 f"correct_"
-                                f"{number}_"
+                                f"{question_ui_id}_"
                                 f"{index}"
                             ),
                         )
@@ -2029,7 +2275,112 @@ elif st.session_state.workspace == "Export":
             unsafe_allow_html=True,
         )
 
-        if st.button("Generate Canvas Quiz", type="primary", use_container_width=True):
+        # =============================================
+        # EXPORT READINESS
+        # =============================================
+        #
+        # Expected Review issues are normal application
+        # state, not exceptions. Show them before package
+        # generation and prevent an incomplete Canvas
+        # package from being created.
+
+        document_review_issues = (
+            st.session_state.get(
+                "document_review_issues",
+                [],
+            )
+            or []
+        )
+
+        blocking_document_issues = [
+            issue
+            for issue in document_review_issues
+            if issue.get(
+                "issue_type"
+            )
+            in {
+                "grouped_drawing_unresolved",
+                "grouped_drawing_suspicious",
+            }
+        ]
+
+        export_blocked = False
+
+        if blocking_document_issues:
+
+            st.warning(
+                f"{len(blocking_document_issues)} "
+                "Word graphic"
+                + (
+                    " needs"
+                    if len(
+                        blocking_document_issues
+                    ) == 1
+                    else "s need"
+                )
+                + (
+                    " manual review after import. "
+                    "CourseCraft will preserve the "
+                    "graphic location in the exported "
+                    "quiz so the item can be corrected "
+                    "in your DEV shell."
+                )
+            )
+
+            for issue in blocking_document_issues:
+
+                asset_id = (
+                    issue.get(
+                        "asset_id"
+                    )
+                    or "Word graphic"
+                )
+
+                source_index = issue.get(
+                    "source_index"
+                )
+
+                message = (
+                    issue.get(
+                        "message"
+                    )
+                    or (
+                        "CourseCraft could not fully "
+                        "process this graphic."
+                    )
+                )
+
+                with st.container(
+                    border=True
+                ):
+
+                    st.markdown(
+                        f"**{asset_id}**"
+                    )
+
+                    st.write(
+                        message
+                    )
+
+                    if source_index is not None:
+
+                        st.caption(
+                            "Source location: "
+                            f"{source_index}"
+                        )
+
+            st.caption(
+                "You can continue exporting. Review "
+                "the marked graphic after importing "
+                "the package into your DEV shell."
+            )
+
+        if st.button(
+            "Generate Canvas Quiz",
+            type="primary",
+            use_container_width=True,
+            disabled=export_blocked,
+        ):
             output_file = None
             try:
                 with st.spinner("Building and validating the Canvas package..."):
@@ -2055,7 +2406,7 @@ elif st.session_state.workspace == "Export":
                             questions,
                         )
                     )
-                    
+
                     create_qti_package(
                         quiz,
                         output_file,

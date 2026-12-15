@@ -5270,6 +5270,75 @@ def parse_structured_document(
                 or ""
             ).strip()
 
+            # -------------------------------------------------
+            # STRONG SOURCE-SEPARATION FEEDBACK BOUNDARY
+            # -------------------------------------------------
+            #
+            # Some curriculum documents end the final question
+            # with normal-styled feedback followed by closing
+            # instructional/narrative prose.
+            #
+            # With no next question or heading, that prose would
+            # otherwise be swallowed into General Feedback until
+            # end-of-file.
+            #
+            # Preserve Word's source structure:
+            #
+            #     feedback explanation
+            #     <two or more truly blank paragraphs>
+            #     closing document prose
+            #
+            # A single blank paragraph remains legal inside
+            # feedback. Require an already-established feedback
+            # body so spacing immediately after the Feedback
+            # heading cannot prematurely terminate the region.
+
+            blank_paragraphs_before = int(
+                block.get(
+                    "blank_paragraphs_before",
+                    0,
+                )
+                or 0
+            )
+
+            existing_feedback = str(
+                current.get(
+                    "feedback",
+                    "",
+                )
+                or ""
+            ).strip()
+
+            is_feedback_separation_boundary = (
+                block_type == "paragraph"
+                and blank_paragraphs_before >= 2
+                and bool(existing_feedback)
+            )
+
+            if is_feedback_separation_boundary:
+
+                finished = (
+                    _finalize_question(
+                        current
+                    )
+                )
+
+                if finished:
+
+                    questions.append(
+                        finished
+                    )
+
+                current = None
+
+                content_blocks.append(
+                    _content_block(
+                        block
+                    )
+                )
+
+                continue
+
             is_heading_5 = bool(
                 block_type == "heading"
                 and re.match(

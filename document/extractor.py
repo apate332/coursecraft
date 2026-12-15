@@ -911,6 +911,16 @@ def _extract_document(
     equation_number = 0
     image_number = 0
 
+    # Preserve meaningful vertical separation between
+    # source Word paragraphs without emitting empty
+    # canonical blocks.
+    #
+    # This is especially important at document endings,
+    # where multiple blank paragraphs may separate final
+    # question feedback from closing instructional prose.
+
+    consecutive_blank_paragraphs = 0
+
     for block_index, block in enumerate(
         document.iter_inner_content(),
         start=1,
@@ -965,6 +975,53 @@ def _extract_document(
                 )
             )
 
+            # ---------------------------------------------
+            # SOURCE PARAGRAPH SEPARATION
+            # ---------------------------------------------
+            #
+            # ``text == ""`` alone does not mean that a
+            # Word paragraph is empty. Equation-only and
+            # image-only paragraphs legitimately have no
+            # visible paragraph text.
+            #
+            # Count a paragraph as structural whitespace
+            # only when it contains no text, Office Math,
+            # image, or meaningful inline content.
+
+            paragraph_has_math = (
+                contains_math(
+                    block
+                )
+            )
+
+            paragraph_has_media = (
+                paragraph_has_image(
+                    block
+                )
+            )
+
+            paragraph_has_inline = bool(
+                inline_content
+            )
+
+            is_truly_blank_paragraph = (
+                not text
+                and not paragraph_has_math
+                and not paragraph_has_media
+                and not paragraph_has_inline
+            )
+
+            if is_truly_blank_paragraph:
+
+                consecutive_blank_paragraphs += 1
+                continue
+
+            blank_paragraphs_before = (
+                consecutive_blank_paragraphs
+            )
+
+            consecutive_blank_paragraphs = 0
+
             if text:
                 content.append(text)
 
@@ -972,6 +1029,13 @@ def _extract_document(
                     {
                         "index": (
                             block_index
+                        ),
+
+                        # Number of consecutive truly blank
+                        # Word paragraphs immediately before
+                        # this source paragraph.
+                        "blank_paragraphs_before": (
+                            blank_paragraphs_before
                         ),
 
                         "type": (

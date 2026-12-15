@@ -107,8 +107,9 @@ def paragraph_has_image(paragraph):
     one embedded Word drawing/image.
     """
 
-    return bool(
-        paragraph._element.iter(
+    return any(
+        True
+        for _ in paragraph._element.iter(
             DRAWING_TAG
         )
     )

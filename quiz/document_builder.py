@@ -1484,6 +1484,50 @@ def _question_spans(
             )
 
             # ---------------------------------------------
+            # STRONG SOURCE-SEPARATION FEEDBACK BOUNDARY
+            # ---------------------------------------------
+            #
+            # Keep the rich-document source span aligned
+            # with parser feedback ownership.
+            #
+            # Word may separate the final feedback
+            # explanation from closing document prose using
+            # two or more truly blank paragraphs:
+            #
+            #     feedback explanation
+            #     <blank>
+            #     <blank>
+            #     closing narrative
+            #
+            # A single blank paragraph remains valid inside
+            # feedback. Once Feedback has been established,
+            # 2+ blank source paragraphs return subsequent
+            # prose to ordinary document flow.
+
+            blank_paragraphs_before = int(
+                candidate.get(
+                    "blank_paragraphs_before",
+                    0,
+                )
+                or 0
+            )
+
+            if (
+                source_state
+                == "feedback"
+                and candidate_type
+                == "paragraph"
+                and blank_paragraphs_before
+                >= 2
+            ):
+
+                end_index = (
+                    index
+                )
+
+                break
+
+            # ---------------------------------------------
             # FEEDBACK → DOCUMENT TRANSITION
             # ---------------------------------------------
             #
