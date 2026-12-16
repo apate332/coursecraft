@@ -244,6 +244,202 @@ def _split_leading_instructions(item):
     )
 
 
+def _first_meaningful_block(
+    item,
+):
+    """
+    Return the first canonical content block containing
+    meaningful structural or visible content.
+    """
+
+    for block in (
+        getattr(
+            item,
+            "content",
+            [],
+        )
+        or []
+    ):
+
+        if (
+            _block_text(
+                block
+            )
+            or block.kind
+            in RICH_KINDS
+        ):
+            return block
+
+    return None
+
+
+def _starts_major_section(
+    item,
+):
+    """
+    Return True when a Text Block begins with a major
+    document heading.
+
+    Heading levels 1 and 2 represent strong section
+    boundaries in the canonical document.
+    """
+
+    if (
+        item is None
+        or item.type
+        != "text_block"
+    ):
+        return False
+
+    first = (
+        _first_meaningful_block(
+            item
+        )
+    )
+
+    if (
+        first is None
+        or first.kind
+        != "heading"
+    ):
+        return False
+
+    level = getattr(
+        first,
+        "level",
+        None,
+    )
+
+    return (
+        isinstance(
+            level,
+            int,
+        )
+        and level <= 2
+    )
+
+
+def _classify_contextual_text_blocks(
+    items,
+):
+    """
+    Add document-order semantic roles to Text Blocks.
+
+    These roles describe relationships between canonical
+    items and intentionally do not depend on curriculum-
+    specific phrases.
+
+    section_transition:
+        Text Block immediately after a Question and
+        immediately before a major instructional section.
+
+    document_closing:
+        Text Block after the final Question/Stimulus with
+        no later interactive/shared-content item.
+    """
+
+    last_structural_index = None
+
+    for index, item in enumerate(
+        items
+    ):
+
+        if item.type in {
+            "question",
+            "stimulus",
+        }:
+            last_structural_index = index
+
+    for index, item in enumerate(
+        items
+    ):
+
+        if item.type != "text_block":
+            continue
+
+        previous_item = (
+            items[index - 1]
+            if index > 0
+            else None
+        )
+
+        next_item = (
+            items[index + 1]
+            if index + 1 < len(items)
+            else None
+        )
+
+        # ---------------------------------------------
+        # DOCUMENT CLOSING
+        # ---------------------------------------------
+        #
+        # Ordinary content after the final Question or
+        # Stimulus is closing document content.
+
+        first_block = (
+            _first_meaningful_block(
+                item
+            )
+        )
+
+        first_is_paragraph = bool(
+            first_block is not None
+            and first_block.kind
+            == "paragraph"
+        )
+
+        if (
+            last_structural_index
+            is not None
+            and index
+            > last_structural_index
+            and first_is_paragraph
+        ):
+
+            item.metadata[
+                "semantic_role"
+            ] = "document_closing"
+
+            item.metadata[
+                "classification"
+            ] = "document_closing"
+
+            item.metadata[
+                "confidence"
+            ] = "high"
+
+            continue
+
+        # ---------------------------------------------
+        # SECTION TRANSITION
+        # ---------------------------------------------
+
+        if (
+            previous_item
+            is not None
+            and previous_item.type
+            == "question"
+            and first_is_paragraph
+            and _starts_major_section(
+                next_item
+            )
+        ):
+
+            item.metadata[
+                "semantic_role"
+            ] = "section_transition"
+
+            item.metadata[
+                "classification"
+            ] = "section_transition"
+
+            item.metadata[
+                "confidence"
+            ] = "high"
+
+    return items
+
+
 def _classify_text_block(item):
     """
     Classify an existing text block without deleting
@@ -479,6 +675,23 @@ def classify_rich_document(
         classified_items.append(
             item
         )
+
+    # =====================================================
+    # CONTEXTUAL TEXT-BLOCK CLASSIFICATION
+    # =====================================================
+    #
+    # Local classification above understands each item in
+    # isolation. This second pass understands relationships
+    # between Text Blocks in final canonical document order.
+    #
+    # Run only after stimulus splitting is complete so this
+    # pass sees the exact sequence that will be exported.
+
+    classified_items = (
+        _classify_contextual_text_blocks(
+            classified_items
+        )
+    )
 
     document.items = (
         classified_items
