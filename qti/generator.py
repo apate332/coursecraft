@@ -1493,6 +1493,56 @@ def generate_stimulus_xml(
 {presentation}
 </item>"""
 
+def _text_block_display_title(
+    text_block,
+):
+    """
+    Return the learner-facing Canvas title for a canonical
+    Text Block.
+
+    Explicit source/canonical titles always win.
+
+    Otherwise contextual semantic roles receive neutral
+    presentation labels instead of the generic
+    "Instructional Content" fallback.
+    """
+
+    explicit_title = str(
+        getattr(
+            text_block,
+            "title",
+            "",
+        )
+        or ""
+    ).strip()
+
+    if explicit_title:
+        return explicit_title
+
+    metadata = (
+        getattr(
+            text_block,
+            "metadata",
+            {},
+        )
+        or {}
+    )
+
+    semantic_role = (
+        metadata.get(
+            "semantic_role"
+        )
+    )
+
+    if semantic_role == "section_transition":
+        return "Section Update"
+
+    if semantic_role == "document_closing":
+        return "Closing Message"
+
+    return "Instructional Content"
+
+
 def generate_text_block_xml(
     text_block,
     quiz_ident,
@@ -1519,8 +1569,9 @@ def generate_text_block_xml(
         )
 
         title = (
-            text_block.title
-            or "Instructional Content"
+            _text_block_display_title(
+                text_block
+            )
         )
 
         content = (
