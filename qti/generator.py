@@ -1664,11 +1664,107 @@ def _text_block_display_title(
         )
     )
 
+    # ---------------------------------------------
+    # OBJECTIVE
+    # ---------------------------------------------
+
+    if semantic_role == "objective":
+
+        objective_number = (
+            metadata.get(
+                "objective_number"
+            )
+        )
+
+        objective_label = (
+            metadata.get(
+                "objective_label"
+            )
+            or "Objective"
+        )
+
+        if objective_number is not None:
+
+            return (
+                str(
+                    objective_label
+                )
+                + " "
+                + str(
+                    objective_number
+                )
+            )
+
+    # ---------------------------------------------
+    # OBJECTIVE STEP
+    # ---------------------------------------------
+
+    if semantic_role == "objective_step":
+
+        objective_number = (
+            metadata.get(
+                "objective_number"
+            )
+        )
+
+        objective_label = (
+            metadata.get(
+                "objective_label"
+            )
+        )
+
+        step_number = (
+            metadata.get(
+                "step_number"
+            )
+        )
+
+        if (
+            objective_number is not None
+            and step_number is not None
+        ):
+
+            if (
+                objective_label
+                == "Mission Objective"
+            ):
+
+                objective_prefix = "MO"
+
+            else:
+
+                objective_prefix = (
+                    str(
+                        objective_label
+                        or "Objective"
+                    )
+                )
+
+            return (
+                objective_prefix
+                + " "
+                + str(
+                    objective_number
+                )
+                + ", Step "
+                + str(
+                    step_number
+                )
+            )
+
+    # ---------------------------------------------
+    # SECTION TRANSITION
+    # ---------------------------------------------
+
     if semantic_role == "section_transition":
         return "Section Update"
 
+    # ---------------------------------------------
+    # DOCUMENT CLOSING
+    # ---------------------------------------------
+
     if semantic_role == "document_closing":
-        return "Closing Message"
+        return "Closing"
 
     return "Instructional Content"
 
