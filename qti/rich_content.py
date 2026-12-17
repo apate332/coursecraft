@@ -1799,6 +1799,97 @@ def render_content_blocks(
 # GENERAL FEEDBACK CONTENT
 # =========================================================
 
+def _render_feedback_text_paragraphs(
+    source_text,
+    media_registry=None,
+    inline_content=None,
+    strong=False,
+):
+    """
+    Render one source feedback text block while preserving
+    authored blank-line paragraph boundaries.
+
+    Word Heading-5 feedback frequently stores multiple
+    visible paragraphs inside one source block, for example:
+
+        In cell C11, enter:
+
+            =150*1000
+
+    Canvas may collapse blank-line <br/> sequences inside a
+    single paragraph. Split only true blank-line boundaries
+    into separate <p> elements while preserving ordinary
+    single line breaks inside each paragraph.
+
+    This is feedback-specific and does not alter shared
+    plain-text rendering behavior.
+    """
+
+    source_text = str(
+        source_text
+        or ""
+    )
+
+    if not source_text.strip():
+        return []
+
+    segments = [
+        segment
+        for segment in re.split(
+            r"\n\s*\n+",
+            source_text,
+        )
+        if segment.strip()
+    ]
+
+    rendered = []
+
+    for segment in segments:
+
+        # Preserve inline-content rendering only when the
+        # source block remains a single semantic paragraph.
+        # Splitting inline runs across independently parsed
+        # source segments would lose their source mapping.
+        if (
+            inline_content
+            and len(segments) == 1
+        ):
+
+            value = _render_inline_content(
+                inline_content,
+                media_registry=media_registry,
+            )
+
+        else:
+
+            from qti.math_renderer import (
+                render_embedded_latex,
+            )
+
+            value = render_embedded_latex(
+                segment.strip()
+            )
+
+        if not value:
+            continue
+
+        if strong:
+            rendered.append(
+                "<p><strong>"
+                + value
+                + "</strong></p>"
+            )
+
+        else:
+            rendered.append(
+                "<p>"
+                + value
+                + "</p>"
+            )
+
+    return rendered
+
+
 def render_feedback_content_blocks(
     blocks,
     media_registry=None,
@@ -1917,21 +2008,20 @@ def render_feedback_content_blocks(
                 )
             )
 
-            if is_answer_line:
-
-                rendered.append(
-                    "<p><strong>"
-                    + text
-                    + "</strong></p>"
+            rendered.extend(
+                _render_feedback_text_paragraphs(
+                    source_text,
+                    media_registry=(
+                        media_registry
+                    ),
+                    inline_content=(
+                        inline_content
+                    ),
+                    strong=(
+                        is_answer_line
+                    ),
                 )
-
-            else:
-
-                rendered.append(
-                    "<p>"
-                    + text
-                    + "</p>"
-                )
+            )
 
             continue
 
