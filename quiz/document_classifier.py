@@ -653,6 +653,84 @@ def _classify_stimulus(item):
     else:
         confidence = "low"
 
+    # ---------------------------------------------
+    # STIMULUS SEMANTIC ROLE
+    # ---------------------------------------------
+    #
+    # Describe the canonical stimulus that already
+    # exists. Do not change its title, content, child
+    # questions, source ownership, or document position.
+    #
+    # Two source structures are recognized:
+    #
+    #   Step N: ...
+    #   shared instructional content
+    #   Directions
+    #
+    # versus:
+    #
+    #   Directions
+    #   question-specific shared context
+
+    first_block = (
+        _first_meaningful_block(
+            item
+        )
+    )
+
+    semantic_role = None
+
+    if first_block is not None:
+
+        first_kind = getattr(
+            first_block,
+            "kind",
+            None,
+        )
+
+        first_level = getattr(
+            first_block,
+            "level",
+            None,
+        )
+
+        first_text = _block_text(
+            first_block
+        )
+
+        if (
+            first_kind == "heading"
+            and first_level in {
+                1,
+                2,
+            }
+            and re.match(
+                r"^Step\s+\d+\s*:",
+                first_text,
+                re.IGNORECASE,
+            )
+        ):
+
+            semantic_role = (
+                "step_section"
+            )
+
+        elif (
+            first_kind == "heading"
+            and first_text.strip().lower()
+            == "directions"
+        ):
+
+            semantic_role = (
+                "question_context"
+            )
+
+    if semantic_role:
+
+        item.metadata[
+            "semantic_role"
+        ] = semantic_role
+
     item.metadata[
         "classification"
     ] = "stimulus"
