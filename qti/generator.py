@@ -1,3 +1,4 @@
+import re
 import hashlib
 import html
 import uuid
@@ -1233,6 +1234,102 @@ def stimulus_lookup(
 # STIMULUS / RICH CONTENT ITEM
 # =========================================================
 
+def _question_context_title(
+    child_question_ids,
+):
+    """
+    Return a DSL-style Canvas title for shared question
+    context using canonical child-question identities.
+
+    Examples:
+
+        question_5
+            -> Question 5
+
+        question_5, question_6
+            -> Questions 5 and 6
+
+        question_5, question_6, question_7
+            -> Questions 5 through 7
+
+    Only consecutive canonical question identities are
+    summarized as a range. Otherwise preserve the explicit
+    question list rather than inventing continuity.
+    """
+
+    numbers = []
+
+    for question_id in (
+        child_question_ids
+        or []
+    ):
+
+        match = re.fullmatch(
+            r"question_(\d+)",
+            str(
+                question_id
+                or ""
+            ).strip(),
+            re.IGNORECASE,
+        )
+
+        if not match:
+            return None
+
+        numbers.append(
+            int(
+                match.group(1)
+            )
+        )
+
+    if not numbers:
+        return None
+
+    if len(numbers) == 1:
+
+        return (
+            "Question "
+            + str(numbers[0])
+        )
+
+    if len(numbers) == 2:
+
+        return (
+            "Questions "
+            + str(numbers[0])
+            + " and "
+            + str(numbers[1])
+        )
+
+    consecutive = all(
+        current
+        == previous + 1
+        for previous, current in zip(
+            numbers,
+            numbers[1:],
+        )
+    )
+
+    if consecutive:
+
+        return (
+            "Questions "
+            + str(numbers[0])
+            + " through "
+            + str(numbers[-1])
+        )
+
+    return (
+        "Questions "
+        + ", ".join(
+            str(number)
+            for number in numbers[:-1]
+        )
+        + ", and "
+        + str(numbers[-1])
+    )
+
+
 def generate_stimulus_xml(
     stimulus,
     quiz_ident,
@@ -1260,8 +1357,41 @@ def generate_stimulus_xml(
             stimulus.id
         )
 
+        metadata = (
+            getattr(
+                stimulus,
+                "metadata",
+                {},
+            )
+            or {}
+        )
+
+        semantic_role = (
+            metadata.get(
+                "semantic_role"
+            )
+        )
+
+        question_context_title = None
+
+        if (
+            semantic_role
+            == "question_context"
+        ):
+
+            question_context_title = (
+                _question_context_title(
+                    getattr(
+                        stimulus,
+                        "child_question_ids",
+                        [],
+                    )
+                )
+            )
+
         title = (
-            stimulus.title
+            question_context_title
+            or stimulus.title
             or (
                 "Shared Content "
                 + str(
