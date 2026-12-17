@@ -751,6 +751,174 @@ def _content_block(block):
     }
 
 
+def _inline_asset_ids(
+    content_block,
+):
+    """
+    Return image asset IDs already represented inline
+    inside one structured content block.
+
+    Word paragraphs/headings may contain inline pictures
+    while the extractor also exposes those same picture
+    occurrences as standalone image blocks.
+
+    The parser preserves the inline representation as the
+    authoritative ownership relationship. Callers can use
+    these IDs to avoid adding the identical asset again as
+    standalone rich content.
+    """
+
+    if not isinstance(
+        content_block,
+        dict,
+    ):
+        return set()
+
+    inline_content = (
+        content_block.get(
+            "inline_content",
+            [],
+        )
+        or []
+    )
+
+    asset_ids = set()
+
+    for part in inline_content:
+
+        if not isinstance(
+            part,
+            dict,
+        ):
+            continue
+
+        if (
+            part.get("kind")
+            != "image"
+        ):
+            continue
+
+        asset_id = part.get(
+            "asset_id"
+        )
+
+        if asset_id:
+            asset_ids.add(
+                asset_id
+            )
+
+    return asset_ids
+
+
+def _feedback_inline_asset_ids(
+    question,
+):
+    """
+    Return image asset IDs already owned inline by the
+    question's ordered feedback parts.
+    """
+
+    asset_ids = set()
+
+    if not isinstance(
+        question,
+        dict,
+    ):
+        return asset_ids
+
+    for part in (
+        question.get(
+            "feedback_parts",
+            [],
+        )
+        or []
+    ):
+
+        asset_ids.update(
+            _inline_asset_ids(
+                part
+            )
+        )
+
+    return asset_ids
+
+
+def _deduplicate_inline_feedback_images(
+    question,
+):
+    """
+    Remove standalone feedback image parts when the exact
+    same asset is already represented inline anywhere in
+    the completed feedback region.
+
+    Deduplication runs after collection so ownership works
+    regardless of whether Word exposes the standalone image
+    before or after its owning paragraph/heading.
+
+    Only exact asset identity is used. Image size, alt text,
+    wording, and curriculum-specific content are ignored.
+    """
+
+    if not isinstance(
+        question,
+        dict,
+    ):
+        return question
+
+    parts = list(
+        question.get(
+            "feedback_parts",
+            [],
+        )
+        or []
+    )
+
+    inline_asset_ids = set()
+
+    for part in parts:
+
+        inline_asset_ids.update(
+            _inline_asset_ids(
+                part
+            )
+        )
+
+    if not inline_asset_ids:
+        return question
+
+    filtered = []
+
+    for part in parts:
+
+        is_duplicate_image = bool(
+            isinstance(
+                part,
+                dict,
+            )
+            and part.get(
+                "type"
+            )
+            == "image"
+            and part.get(
+                "id"
+            )
+            in inline_asset_ids
+        )
+
+        if is_duplicate_image:
+            continue
+
+        filtered.append(
+            part
+        )
+
+    question[
+        "feedback_parts"
+    ] = filtered
+
+    return question
+
+
 # =========================================================
 # QUESTION REFERENCES
 # =========================================================
@@ -2606,6 +2774,30 @@ def _finalize_question(
                 "were found."
             ),
         )
+
+    # =====================================================
+    # FINAL FEEDBACK OWNERSHIP
+    # =====================================================
+    #
+    # Word may expose the same inline picture twice:
+    #
+    #   1. inside a paragraph/heading's inline_content
+    #   2. as a standalone image block
+    #
+    # Feedback collection must remain source-ordered while
+    # parsing because the standalone occurrence may appear
+    # either before or after its owning text block.
+    #
+    # Now that the complete question has been collected,
+    # remove only standalone feedback images whose exact
+    # asset ID is already represented inline somewhere in
+    # the same feedback region.
+
+    question = (
+        _deduplicate_inline_feedback_images(
+            question
+        )
+    )
 
     # =====================================================
     # FINAL CLEANUP
