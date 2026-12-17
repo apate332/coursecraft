@@ -919,6 +919,111 @@ def _deduplicate_inline_feedback_images(
     return question
 
 
+def _feedback_remainder_block(
+    block,
+    feedback_text,
+):
+    """
+    Return a derived source block containing only authored
+    content after a leading Feedback/Explanation/Rationale
+    marker while preserving inline rich content.
+
+    Example source:
+
+        Feedback
+        Answer: 363,000 [inline unit image]
+
+    becomes:
+
+        Answer: 363,000 [inline unit image]
+
+    The original extracted block is never mutated.
+    """
+
+    if not isinstance(
+        block,
+        dict,
+    ):
+        return None
+
+    feedback_text = str(
+        feedback_text
+        or ""
+    ).strip()
+
+    if not feedback_text:
+        return None
+
+    derived = dict(
+        block
+    )
+
+    derived[
+        "text"
+    ] = feedback_text
+
+    inline_content = []
+
+    for part in (
+        block.get(
+            "inline_content",
+            [],
+        )
+        or []
+    ):
+
+        if not isinstance(
+            part,
+            dict,
+        ):
+            inline_content.append(
+                part
+            )
+            continue
+
+        copied = dict(
+            part
+        )
+
+        if (
+            copied.get(
+                "kind"
+            )
+            == "text"
+        ):
+
+            inline_text = str(
+                copied.get(
+                    "text",
+                    "",
+                )
+                or ""
+            )
+
+            inline_text = re.sub(
+                r"^(?:Feedback|Explanation|Rationale)"
+                r"\s*",
+                "",
+                inline_text,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+
+            copied[
+                "text"
+            ] = inline_text
+
+        inline_content.append(
+            copied
+        )
+
+    derived[
+        "inline_content"
+    ] = inline_content
+
+    return derived
+
+
 # =========================================================
 # QUESTION REFERENCES
 # =========================================================
@@ -4164,6 +4269,100 @@ def parse_structured_document(
                 current[
                     "feedback"
                 ] = feedback_text
+
+                # -----------------------------------------
+                # CONTENT SHARING THE FEEDBACK MARKER
+                # -----------------------------------------
+                #
+                # Word may place authored feedback content
+                # in the same source block as the literal
+                # Feedback marker:
+                #
+                #     Feedback
+                #     Answer: 363,000 [inline unit]
+                #
+                # Preserve everything after the marker as a
+                # rich feedback part rather than discarding
+                # the source block and its inline content.
+
+                remainder_block = (
+                    _feedback_remainder_block(
+                        block,
+                        feedback_text,
+                    )
+                )
+
+                if remainder_block is not None:
+
+                    current[
+                        "feedback_parts"
+                    ].append(
+                        _content_block(
+                            remainder_block
+                        )
+                    )
+
+                # The captured remainder may itself be an
+                # Answer:/Answers: line. Because this branch
+                # runs before the ordinary Correct Answer
+                # handler, record the same answer metadata
+                # here without changing source ownership.
+
+                remainder_answer = (
+                    CORRECT_ANSWER_RE.match(
+                        feedback_text
+                    )
+                )
+
+                if remainder_answer:
+
+                    raw_answer = (
+                        remainder_answer.group(
+                            1
+                        ).strip()
+                    )
+
+                    is_numeric_question = (
+                        current.get(
+                            "type"
+                        )
+                        == "numeric"
+                        or current.get(
+                            "_numeric_metadata",
+                            False,
+                        )
+                    )
+
+                    if is_numeric_question:
+
+                        numeric_value = (
+                            _parse_numeric_answer_value(
+                                raw_answer
+                            )
+                        )
+
+                        if numeric_value is not None:
+
+                            current[
+                                "numeric_answer"
+                            ] = numeric_value
+
+                        else:
+
+                            _append_review_reason(
+                                current,
+                                (
+                                    "Numeric answer could "
+                                    "not be parsed: "
+                                    f"{raw_answer}"
+                                ),
+                            )
+
+                    else:
+
+                        current[
+                            "_correct_answer_raw"
+                        ] = raw_answer
 
             continue
 
