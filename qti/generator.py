@@ -1757,7 +1757,7 @@ def _text_block_display_title(
     # ---------------------------------------------
 
     if semantic_role == "section_transition":
-        return "Section Update"
+        return "Transition"
 
     # ---------------------------------------------
     # DOCUMENT CLOSING
@@ -2604,6 +2604,34 @@ def generate_assessment_xml(
         question_index = 0
 
         for document_item in ordered_items:
+
+            # ---------------------------------------------
+            # LEARNER EXPORT POLICY
+            # ---------------------------------------------
+            #
+            # Instructor implementation appendices remain
+            # part of the canonical rich document for
+            # preservation and future instructor-facing
+            # workflows, but they are not learner New Quiz
+            # content.
+
+            document_metadata = (
+                getattr(
+                    document_item,
+                    "metadata",
+                    {},
+                )
+                or {}
+            )
+
+            if (
+                document_metadata.get(
+                    "semantic_role"
+                )
+                == "instructor_appendix"
+            ):
+
+                continue
 
             item_type = getattr(
                 document_item,
