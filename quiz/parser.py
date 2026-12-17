@@ -566,6 +566,14 @@ def _content_block(block):
         return {
             "type": "image",
 
+            # Preserve the original extracted-document
+            # occurrence so downstream ownership can map
+            # this rich block back to its exact DOCX
+            # position.
+            "source_index": block.get(
+                "index"
+            ),
+
             "id": block.get(
                 "id"
             ),
@@ -689,6 +697,11 @@ def _content_block(block):
 
         return {
             "type": "table",
+
+            "source_index": block.get(
+                "index"
+            ),
+
             "id": block.get(
                 "id"
             ),
@@ -702,6 +715,11 @@ def _content_block(block):
 
         return {
             "type": "math",
+
+            "source_index": block.get(
+                "index"
+            ),
+
             "id": block.get(
                 "id"
             ),
