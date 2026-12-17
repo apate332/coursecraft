@@ -2349,16 +2349,24 @@ def _is_procedural_section_start(
     )
 
 
-def _is_mission_objective_heading(
+def _is_objective_heading(
     block,
 ):
     """
-    Return True when a canonical block begins a major
-    Mission Objective section.
+    Return True when a canonical heading begins an
+    explicit numbered Objective section.
 
-    Mission Objective headings mark the transition from
-    opening mission/instructor context into the activity's
-    instructional body.
+    Supported source structures include:
+
+        Mission Objective 1
+        Objective 1: ...
+        Objective 2 (LAB): ...
+
+    Heading levels 1 and 2 are accepted because existing
+    curriculum uses both for major Objective boundaries.
+
+    This helper recognizes source structure only. It does
+    not move, merge, split, or rewrite content.
     """
 
     if getattr(
@@ -2377,24 +2385,33 @@ def _is_mission_objective_heading(
         or {}
     )
 
-    is_heading_one = (
-        getattr(
-            block,
-            "level",
-            None,
-        )
-        == 1
-        or str(
-            metadata.get(
-                "source_style",
-                "",
-            )
-            or ""
-        ).strip().lower()
-        == "heading 1"
+    level = getattr(
+        block,
+        "level",
+        None,
     )
 
-    if not is_heading_one:
+    source_style = str(
+        metadata.get(
+            "source_style",
+            "",
+        )
+        or ""
+    ).strip().lower()
+
+    is_major_heading = bool(
+        level in {
+            1,
+            2,
+        }
+        or source_style
+        in {
+            "heading 1",
+            "heading 2",
+        }
+    )
+
+    if not is_major_heading:
         return False
 
     text = str(
@@ -2408,7 +2425,7 @@ def _is_mission_objective_heading(
 
     return bool(
         re.match(
-            r"^mission\s+objective\s+\d+\b",
+            r"^(?:mission\s+)?objective\s+\d+\b",
             text,
             re.IGNORECASE,
         )
@@ -2463,7 +2480,7 @@ def _split_opening_mission_context(
         first
     ):
 
-        if _is_mission_objective_heading(
+        if _is_objective_heading(
             block
         ):
 
@@ -3695,7 +3712,7 @@ def build_rich_document(
                 and bool(
                     sections[1]
                 )
-                and _is_mission_objective_heading(
+                and _is_objective_heading(
                     sections[1][0]
                 )
             )
