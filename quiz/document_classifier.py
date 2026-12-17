@@ -25,6 +25,19 @@ STEP_HEADING = re.compile(
 )
 
 
+OBJECTIVE_CONTEXT = re.compile(
+    r"^(?P<mission>Mission\s+)?Objective\s+"
+    r"(?P<number>\d+)\b",
+    re.IGNORECASE,
+)
+
+
+STEP_CONTEXT = re.compile(
+    r"^Step\s+(?P<number>\d+)\s*:",
+    re.IGNORECASE,
+)
+
+
 QUESTION_REFERENCE = re.compile(
     r"\bQuestions?\s+\d+",
     re.IGNORECASE,
@@ -542,6 +555,132 @@ def _classify_contextual_text_blocks(
             item.metadata[
                 "confidence"
             ] = "high"
+
+    # =====================================================
+    # OBJECTIVE / STEP CONTEXT
+    # =====================================================
+    #
+    # Semantic roles above identify Objective and Step
+    # blocks independently. This second metadata-only pass
+    # records their structural relationship for downstream
+    # presentation.
+    #
+    # Never move, split, merge, replace, or retitle
+    # canonical items here.
+
+    current_objective_number = None
+    current_objective_label = None
+
+    for item in items:
+
+        if item.type != "text_block":
+            continue
+
+        metadata = (
+            item.metadata
+            or {}
+        )
+
+        semantic_role = (
+            metadata.get(
+                "semantic_role"
+            )
+        )
+
+        if semantic_role not in {
+            "objective",
+            "objective_step",
+        }:
+            continue
+
+        first_block = (
+            _first_meaningful_block(
+                item
+            )
+        )
+
+        if first_block is None:
+            continue
+
+        first_text = (
+            _block_text(
+                first_block
+            )
+        )
+
+        if semantic_role == "objective":
+
+            match = (
+                OBJECTIVE_CONTEXT.match(
+                    first_text
+                )
+            )
+
+            if not match:
+                continue
+
+            current_objective_number = int(
+                match.group(
+                    "number"
+                )
+            )
+
+            current_objective_label = (
+                "Mission Objective"
+                if match.group(
+                    "mission"
+                )
+                else "Objective"
+            )
+
+            metadata[
+                "objective_number"
+            ] = current_objective_number
+
+            metadata[
+                "objective_label"
+            ] = current_objective_label
+
+            continue
+
+        # ---------------------------------------------
+        # OBJECTIVE STEP
+        # ---------------------------------------------
+
+        match = (
+            STEP_CONTEXT.match(
+                first_text
+            )
+        )
+
+        if not match:
+            continue
+
+        metadata[
+            "step_number"
+        ] = int(
+            match.group(
+                "number"
+            )
+        )
+
+        if (
+            current_objective_number
+            is not None
+        ):
+
+            metadata[
+                "objective_number"
+            ] = current_objective_number
+
+        if (
+            current_objective_label
+            is not None
+        ):
+
+            metadata[
+                "objective_label"
+            ] = current_objective_label
 
     return items
 
