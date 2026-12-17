@@ -1799,6 +1799,188 @@ def render_content_blocks(
 # GENERAL FEEDBACK CONTENT
 # =========================================================
 
+def _render_feedback_split_inline_content(
+    segments,
+    inline_content,
+    media_registry=None,
+):
+    """
+    Reconcile authored feedback paragraph boundaries with
+    inline rich content.
+
+    Word source text preserves blank-line paragraph
+    boundaries, while inline_content preserves embedded
+    images but may flatten those boundaries.
+
+    Reconciliation is accepted only when:
+
+    1. exactly two source paragraphs exist,
+    2. the first inline text run begins exactly with the
+       complete first source paragraph, and
+    3. after removing that exact prefix, the remaining
+       inline visible text matches the second source
+       paragraph after conservative whitespace
+       normalization.
+
+    This preserves inline images without guessing where
+    source paragraph boundaries belong.
+    """
+
+    segments = [
+        str(segment or "").strip()
+        for segment in (
+            segments
+            or []
+        )
+        if str(segment or "").strip()
+    ]
+
+    inline_content = list(
+        inline_content
+        or []
+    )
+
+    if (
+        len(segments) != 2
+        or not inline_content
+    ):
+        return None
+
+    if not any(
+        isinstance(part, dict)
+        and part.get("kind") == "image"
+        for part in inline_content
+    ):
+        return None
+
+    first_inline = inline_content[0]
+
+    if (
+        not isinstance(first_inline, dict)
+        or first_inline.get("kind") != "text"
+    ):
+        return None
+
+    first_segment = segments[0]
+    second_segment = segments[1]
+
+    first_inline_text = str(
+        first_inline.get(
+            "text",
+            "",
+        )
+        or ""
+    )
+
+    # The complete first authored paragraph must be an
+    # exact prefix of the first flattened inline text run.
+    if not first_inline_text.startswith(
+        first_segment
+    ):
+        return None
+
+    remaining_inline = [
+        dict(part)
+        if isinstance(part, dict)
+        else part
+        for part in inline_content
+    ]
+
+    remaining_first = (
+        remaining_inline[0]
+    )
+
+    remaining_first[
+        "text"
+    ] = (
+        first_inline_text[
+            len(first_segment):
+        ]
+    )
+
+    # Remove an empty leading text run after consuming the
+    # first source paragraph.
+    if not str(
+        remaining_first.get(
+            "text",
+            "",
+        )
+        or ""
+    ):
+
+        remaining_inline = (
+            remaining_inline[1:]
+        )
+
+    def normalized_text(value):
+        return re.sub(
+            r"\s+",
+            " ",
+            str(value or ""),
+        ).strip()
+
+    remaining_visible_text = "".join(
+        str(
+            part.get(
+                "text",
+                "",
+            )
+            or ""
+        )
+        for part in remaining_inline
+        if (
+            isinstance(part, dict)
+            and part.get("kind")
+            == "text"
+        )
+    )
+
+    # Prove that the remaining inline text is exactly the
+    # second authored paragraph before retaining its rich
+    # image runs.
+    if (
+        normalized_text(
+            remaining_visible_text
+        )
+        != normalized_text(
+            second_segment
+        )
+    ):
+        return None
+
+    from qti.math_renderer import (
+        render_embedded_latex,
+    )
+
+    first_html = (
+        render_embedded_latex(
+            first_segment
+        )
+    )
+
+    second_html = (
+        _render_inline_content(
+            remaining_inline,
+            media_registry=media_registry,
+        )
+    )
+
+    if (
+        not first_html
+        or not second_html
+    ):
+        return None
+
+    return [
+        "<p>"
+        + first_html
+        + "</p>",
+        "<p>"
+        + second_html
+        + "</p>",
+    ]
+
+
 def _render_feedback_text_paragraphs(
     source_text,
     media_registry=None,
@@ -1844,6 +2026,48 @@ def _render_feedback_text_paragraphs(
 
     rendered = []
 
+    # ---------------------------------------------
+    # BLANK-LINE + INLINE RICH CONTENT
+    # ---------------------------------------------
+    #
+    # Word may preserve paragraph boundaries only in
+    # source_text while inline_content preserves embedded
+    # images but flattens those same boundaries.
+    #
+    # Reconcile both representations only when their text
+    # relationship can be proven exactly.
+
+    if (
+        inline_content
+        and len(segments) > 1
+    ):
+
+        reconciled = (
+            _render_feedback_split_inline_content(
+                segments,
+                inline_content,
+                media_registry=media_registry,
+            )
+        )
+
+        if reconciled is not None:
+
+            if strong:
+
+                return [
+                    "<p><strong>"
+                    + value[3:-4]
+                    + "</strong></p>"
+                    if (
+                        value.startswith("<p>")
+                        and value.endswith("</p>")
+                    )
+                    else value
+                    for value in reconciled
+                ]
+
+            return reconciled
+
     for segment in segments:
 
         # Preserve inline-content rendering only when the
@@ -1855,10 +2079,92 @@ def _render_feedback_text_paragraphs(
             and len(segments) == 1
         ):
 
-            value = _render_inline_content(
-                inline_content,
-                media_registry=media_registry,
+            # -----------------------------------------
+            # LEADING INLINE IMAGE
+            # -----------------------------------------
+            #
+            # Word can store a displayed equation image
+            # at the beginning of the same paragraph that
+            # contains the following feedback sentence:
+            #
+            #     [equation image]
+            #     In cell D11, this calculation...
+            #
+            # Rendering the complete inline sequence inside
+            # one <p> produces:
+            #
+            #     <img>In cell D11...
+            #
+            # in Canvas.
+            #
+            # Preserve only a LEADING image as its own
+            # block when visible text follows it. Images
+            # between text runs remain genuinely inline
+            # (for example scientific units such as J/g°C).
+
+            first_inline = (
+                inline_content[0]
+                if inline_content
+                else None
             )
+
+            has_following_text = any(
+                isinstance(part, dict)
+                and part.get("kind") == "text"
+                and str(
+                    part.get("text", "")
+                    or ""
+                ).strip()
+                for part in inline_content[1:]
+            )
+
+            leading_image = bool(
+                isinstance(
+                    first_inline,
+                    dict,
+                )
+                and first_inline.get(
+                    "kind"
+                )
+                == "image"
+                and has_following_text
+            )
+
+            if leading_image:
+
+                image_value = (
+                    _render_inline_content(
+                        [first_inline],
+                        media_registry=media_registry,
+                    )
+                )
+
+                if image_value:
+
+                    rendered.append(
+                        '<div class="coursecraft-figure" '
+                        'style="display: block; width: 100%; '
+                        'clear: both; margin: 0.75em 0;">'
+                        + image_value
+                        + "</div>"
+                    )
+
+                from qti.math_renderer import (
+                    render_embedded_latex,
+                )
+
+                value = (
+                    render_embedded_latex(
+                        segment.strip()
+                    )
+                )
+
+            else:
+
+                value = _render_inline_content(
+                    inline_content,
+                    media_registry=media_registry,
+                )
 
         else:
 
