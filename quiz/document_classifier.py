@@ -44,6 +44,17 @@ QUESTION_REFERENCE = re.compile(
 )
 
 
+INSTRUCTOR_APPENDIX_HEADING = re.compile(
+    r"^(?:"
+    r"Your\s+role\s+as\s+a\s+"
+    r"Dreamscape\s+Learn\s+lab\s+"
+    r"coordinator"
+    r"|Lab\s+Materials"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 DEPENDENCY_HINTS = re.compile(
     r"\b("
     r"use|using|refer to|based on|"
@@ -570,6 +581,7 @@ def _classify_contextual_text_blocks(
 
     current_objective_number = None
     current_objective_label = None
+    closing_seen = False
 
     for item in items:
 
@@ -587,10 +599,13 @@ def _classify_contextual_text_blocks(
             )
         )
 
-        if semantic_role not in {
-            "objective",
-            "objective_step",
-        }:
+        # ---------------------------------------------
+        # DOCUMENT CLOSING BOUNDARY
+        # ---------------------------------------------
+
+        if semantic_role == "document_closing":
+
+            closing_seen = True
             continue
 
         first_block = (
@@ -607,6 +622,69 @@ def _classify_contextual_text_blocks(
                 first_block
             )
         )
+
+        # ---------------------------------------------
+        # INSTRUCTOR APPENDIX
+        # ---------------------------------------------
+        #
+        # Instructor-only implementation material may
+        # follow the learner-facing document closing.
+        #
+        # Preserve it canonically, but mark it explicitly
+        # so learner QTI export can omit it without relying
+        # on position alone.
+
+        first_is_heading = (
+            getattr(
+                first_block,
+                "kind",
+                None,
+            )
+            == "heading"
+        )
+
+        first_level = (
+            getattr(
+                first_block,
+                "level",
+                None,
+            )
+        )
+
+        if (
+            closing_seen
+            and semantic_role is None
+            and first_is_heading
+            and first_level
+            in {
+                1,
+                2,
+                3,
+            }
+            and INSTRUCTOR_APPENDIX_HEADING.match(
+                first_text
+            )
+        ):
+
+            metadata[
+                "semantic_role"
+            ] = "instructor_appendix"
+
+            metadata[
+                "classification"
+            ] = "instructor_appendix"
+
+            metadata[
+                "confidence"
+            ] = "high"
+
+            continue
+
+        if semantic_role not in {
+            "objective",
+            "objective_step",
+        }:
+            continue
 
         if semantic_role == "objective":
 
