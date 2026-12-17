@@ -2196,6 +2196,158 @@ def _render_feedback_text_paragraphs(
     return rendered
 
 
+def _feedback_soft_break_pair(
+    first,
+    second,
+):
+    """
+    Return True only for the conservative DSL feedback
+    pattern that should render like Shift+Return in Canvas:
+
+        paragraph: Answer: ...
+        paragraph: explanation...
+
+    Heading-styled feedback, rich content, blank-line
+    source paragraphs, images, tables, and math remain
+    governed by the existing rich feedback renderer.
+    """
+
+    if first is None or second is None:
+        return False
+
+    first_kind = str(
+        _value(
+            first,
+            "kind",
+            _value(
+                first,
+                "type",
+                "",
+            ),
+        )
+        or ""
+    ).strip().lower()
+
+    second_kind = str(
+        _value(
+            second,
+            "kind",
+            _value(
+                second,
+                "type",
+                "",
+            ),
+        )
+        or ""
+    ).strip().lower()
+
+    if (
+        first_kind != "paragraph"
+        or second_kind != "paragraph"
+    ):
+        return False
+
+    first_text = str(
+        _value(
+            first,
+            "text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    second_text = str(
+        _value(
+            second,
+            "text",
+            "",
+        )
+        or ""
+    ).strip()
+
+    if (
+        not first_text
+        or not second_text
+    ):
+        return False
+
+    normalized = (
+        first_text.lower()
+    )
+
+    is_answer_line = (
+        normalized.startswith(
+            "answer:"
+        )
+        or normalized.startswith(
+            "answers:"
+        )
+        or normalized.startswith(
+            "correct answer:"
+        )
+        or normalized.startswith(
+            "correct answers:"
+        )
+    )
+
+    if not is_answer_line:
+        return False
+
+    # Do not collapse authored multi-paragraph source
+    # content into a soft break.
+    if (
+        "\n\n" in first_text
+        or "\n\n" in second_text
+    ):
+        return False
+
+    # Text-only inline runs are safe to combine and allow
+    # us to preserve authored bold/italic formatting.
+    #
+    # Images or other rich inline objects remain on the
+    # existing rich feedback path.
+
+    first_inline = (
+        _metadata(
+            first
+        ).get(
+            "inline_content",
+            [],
+        )
+        or []
+    )
+
+    second_inline = (
+        _metadata(
+            second
+        ).get(
+            "inline_content",
+            [],
+        )
+        or []
+    )
+
+    for inline_parts in (
+        first_inline,
+        second_inline,
+    ):
+
+        if any(
+            not isinstance(
+                part,
+                dict,
+            )
+            or part.get(
+                "kind"
+            )
+            != "text"
+            for part in inline_parts
+        ):
+            return False
+
+    return True
+
+
 def render_feedback_content_blocks(
     blocks,
     media_registry=None,
@@ -2219,10 +2371,141 @@ def render_feedback_content_blocks(
 
     rendered = []
 
-    for block in (
+    source_blocks = list(
         blocks
         or []
+    )
+
+    index = 0
+
+    while index < len(
+        source_blocks
     ):
+
+        block = source_blocks[
+            index
+        ]
+
+        next_block = (
+            source_blocks[
+                index + 1
+            ]
+            if (
+                index + 1
+                < len(
+                    source_blocks
+                )
+            )
+            else None
+        )
+
+        # ---------------------------------------------
+        # CANVAS SOFT FEEDBACK BREAK
+        # ---------------------------------------------
+        #
+        # Consecutive plain source paragraphs authored as:
+        #
+        #     Answer: ...
+        #     explanation...
+        #
+        # should display with Shift+Return-like spacing,
+        # not as two widely separated Canvas paragraphs.
+
+        if _feedback_soft_break_pair(
+            block,
+            next_block,
+        ):
+
+            first_inline = (
+                _metadata(
+                    block
+                ).get(
+                    "inline_content",
+                    [],
+                )
+                or []
+            )
+
+            second_inline = (
+                _metadata(
+                    next_block
+                ).get(
+                    "inline_content",
+                    [],
+                )
+                or []
+            )
+
+            if first_inline:
+
+                answer_html = (
+                    _render_inline_content(
+                        first_inline,
+                        media_registry=(
+                            media_registry
+                        ),
+                    )
+                )
+
+            else:
+
+                from qti.math_renderer import (
+                    render_embedded_latex,
+                )
+
+                answer_html = (
+                    render_embedded_latex(
+                        str(
+                            _value(
+                                block,
+                                "text",
+                                "",
+                            )
+                            or ""
+                        ).strip()
+                    )
+                )
+
+            if second_inline:
+
+                explanation_html = (
+                    _render_inline_content(
+                        second_inline,
+                        media_registry=(
+                            media_registry
+                        ),
+                    )
+                )
+
+            else:
+
+                from qti.math_renderer import (
+                    render_embedded_latex,
+                )
+
+                explanation_html = (
+                    render_embedded_latex(
+                        str(
+                            _value(
+                                next_block,
+                                "text",
+                                "",
+                            )
+                            or ""
+                        ).strip()
+                    )
+                )
+
+            rendered.append(
+                "<p>"
+                + answer_html
+                + "<br/>"
+                + explanation_html
+                + "</p>"
+            )
+
+            index += 2
+            continue
 
         kind = str(
             _value(
@@ -2329,6 +2612,7 @@ def render_feedback_content_blocks(
                 )
             )
 
+            index += 1
             continue
 
         # -------------------------------------------------
@@ -2346,6 +2630,8 @@ def render_feedback_content_blocks(
             rendered.append(
                 value
             )
+
+        index += 1
 
     return "\n".join(
         rendered
