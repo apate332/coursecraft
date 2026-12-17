@@ -13,6 +13,18 @@ INSTRUCTION_HINTS = re.compile(
 )
 
 
+OBJECTIVE_HEADING = re.compile(
+    r"^(?:Mission\s+)?Objective\s+\d+\b",
+    re.IGNORECASE,
+)
+
+
+STEP_HEADING = re.compile(
+    r"^Step\s+\d+\s*:",
+    re.IGNORECASE,
+)
+
+
 QUESTION_REFERENCE = re.compile(
     r"\bQuestions?\s+\d+",
     re.IGNORECASE,
@@ -369,18 +381,112 @@ def _classify_contextual_text_blocks(
             else None
         )
 
-        # ---------------------------------------------
-        # DOCUMENT CLOSING
-        # ---------------------------------------------
+        # Resolve the first meaningful source block once.
         #
-        # Ordinary content after the final Question or
-        # Stimulus is closing document content.
+        # All contextual recognition below reads this same
+        # canonical block. Recognition must never mutate,
+        # split, merge, or move the item.
 
         first_block = (
             _first_meaningful_block(
                 item
             )
         )
+
+        # ---------------------------------------------
+        # SOURCE-HEADING SEMANTIC RECOGNITION
+        # ---------------------------------------------
+        #
+        # Recognition is metadata-only. Never split,
+        # merge, move, or replace canonical items here.
+        #
+        # Word heading level provides structural evidence;
+        # explicit source wording provides semantic
+        # evidence. Both must agree before assigning these
+        # high-confidence roles.
+
+        first_is_heading = bool(
+            first_block is not None
+            and first_block.kind
+            == "heading"
+        )
+
+        first_level = (
+            getattr(
+                first_block,
+                "level",
+                None,
+            )
+            if first_block is not None
+            else None
+        )
+
+        first_text = (
+            _block_text(
+                first_block
+            )
+            if first_block is not None
+            else ""
+        )
+
+        is_objective = bool(
+            first_is_heading
+            and first_level
+            in {
+                1,
+                2,
+            }
+            and OBJECTIVE_HEADING.match(
+                first_text
+            )
+        )
+
+        is_objective_step = bool(
+            first_is_heading
+            and first_level == 2
+            and STEP_HEADING.match(
+                first_text
+            )
+        )
+
+        if is_objective:
+
+            item.metadata[
+                "semantic_role"
+            ] = "objective"
+
+            item.metadata[
+                "classification"
+            ] = "objective"
+
+            item.metadata[
+                "confidence"
+            ] = "high"
+
+            continue
+
+        if is_objective_step:
+
+            item.metadata[
+                "semantic_role"
+            ] = "objective_step"
+
+            item.metadata[
+                "classification"
+            ] = "objective_step"
+
+            item.metadata[
+                "confidence"
+            ] = "high"
+
+            continue
+
+        # ---------------------------------------------
+        # DOCUMENT CLOSING
+        # ---------------------------------------------
+        #
+        # Ordinary content after the final Question or
+        # Stimulus is closing document content.
 
         first_is_paragraph = bool(
             first_block is not None
